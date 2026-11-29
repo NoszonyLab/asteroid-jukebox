@@ -1,45 +1,69 @@
 # asteroid-jukebox
 
-A Spotify player that runs on an AsteroidOS watch: it plays by itself over
-Wi-Fi, or is one more Spotify Connect device. Needs Spotify Premium.
+A Spotify player for [AsteroidOS](https://asteroidos.org) watches. The watch plays over its own Wi-Fi,
+without a phone, and shows up as a Spotify Connect device.
 
-| Directory | What it is |
-|---|---|
-| `daemon/` | `jukeboxd`, in Rust: runs Spotify Soloist, D-Bus and MPRIS; `jukebox-powerd`, its small root helper |
-| `app/` | the QML app, which only talks to the daemon |
-| `layer/` | Yocto layer with the recipes of both |
-| `tools/` | puts Soloist on a watch |
+- playlists and liked songs, queue, cover, volume, shuffle and repeat
+- control from the watch, or from any Spotify app
+- keeps playing after the app is closed and with the screen off
+- English and Polish
 
-Music is played by [Spotify Soloist](https://developer.spotify.com/documentation/soloist),
-Spotify's own player, through PulseAudio. It is not in this repository, the
-packages or the image. Soloist cannot list a library, so playlists and liked
-songs are read over a [librespot](https://github.com/librespot-org/librespot)
-session, which is not a Spotify product: whether to connect it is the account
-owner's decision, and everything else works without it. Parts of the library
-code follow [Spotifast](https://github.com/crmne/spotifast) (MIT).
+## Requirements
 
-## Setting up
+- AsteroidOS on a 32-bit ARM watch, with glibc 2.38 or later and working PulseAudio output.
+- Wi-Fi on the watch.
+- Spotify Premium.
+- A personal key for [Spotify Soloist](https://developer.spotify.com/dashboard/soloist).
 
-1. Get a Soloist key at https://developer.spotify.com/dashboard/soloist and put
-   it into a file readable by you only.
-2. `tools/install-soloist.sh root@<watch> <key file>` downloads Spotify's ARM32
-   build and puts it into `/opt/soloist`. A build works for 90 days; run it again
-   for a newer one.
-3. Open the app and, in Spotify on a phone in the same Wi-Fi, choose
-   **AsteroidOS**. The screen has to stay on: the Wi-Fi driver drops the search
-   for devices when it is off.
-4. **Connect library** in the app, and choose **AsteroidOS Library** the same way.
+## Install
 
-## Power
+Build the packages as described below and install them on the watch:
 
-The daemon is started over D-Bus by the app. With no music and no app open it
-leaves after three minutes, sleep included, and Soloist with it. While music plays,
-`jukebox-powerd` holds a wake lock and keeps the CPU at 533 MHz or more: with the
-display off it would stay near 270 MHz, at which Soloist plays at 39 % of its
-pace.
+```sh
+opkg install jukeboxd_*.ipk asteroid-jukebox_*.ipk
+```
 
-## Building
+Put the Soloist key into a file and run, on the computer:
 
-Add `layer/` to `bblayers.conf` and build `asteroid-jukebox`. The recipes build
-the last commit of this repository. After a change of `daemon/Cargo.lock`,
-`layer/recipes-jukebox/jukeboxd/jukeboxd-crates.inc` has to be updated.
+```sh
+tools/install-soloist.sh root@<watch> <key file>
+```
+
+It downloads Soloist from Spotify and copies it to the watch. A build of Soloist works for 90 days;
+run the script again, without the key, to get a newer one.
+
+## Sign in
+
+1. Open **Jukebox** on the watch.
+2. In Spotify on a phone in the same Wi-Fi, choose **AsteroidOS** as the device. Keep the watch's screen
+   on until it connects.
+3. For playlists and liked songs, tap **Connect library** and choose **AsteroidOS Library** the same way.
+
+## How it works
+
+`jukeboxd` runs Soloist, Spotify's own player, and controls it over its local API. The app and MPRIS
+clients talk to `jukeboxd` over D-Bus, which starts it on demand. It exits after three minutes without
+music or an open app.
+
+Soloist cannot list a library, so that is read through
+[librespot](https://github.com/librespot-org/librespot), an unofficial client. It is used only after
+**Connect library**; playing music does not need it.
+
+While music plays, `jukebox-powerd` keeps the watch from suspending and raises the lowest CPU
+frequency, as Soloist stutters with the screen off otherwise.
+
+## Build
+
+Add `layer/` to `bblayers.conf` of an AsteroidOS build and run:
+
+```sh
+bitbake asteroid-jukebox
+```
+
+The recipes build the last commit on `main`. The packages are in `tmp/deploy/ipk/`.
+
+To run the tests of the daemon, use `cargo test` in `daemon/`.
+
+## License
+
+GPL-3.0-or-later, see [`LICENSE.md`](LICENSE.md). Not affiliated with Spotify.

@@ -1,6 +1,6 @@
 //! Catalogue reads over the streaming session, which need no Web API app.
 //!
-//! Follows `src/session_reads.rs` of Spotifast (MIT, see LICENSE.spotifast),
+//! Follows `src/session_reads.rs` of Spotifast (MIT, see third_party/spotifast/LICENSE),
 //! reduced to the rows a watch shows.
 
 use std::collections::HashMap;

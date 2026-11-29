@@ -244,7 +244,7 @@ pub enum Row {
 }
 
 /// The Connect command, as in `src/sonos.rs` of Spotifast (MIT, see
-/// LICENSE.spotifast).
+/// third_party/spotifast/LICENSE).
 fn play_command(context: &str, row: &Row) -> Value {
     let skip_to = match row {
         Row::Index(index) => json!({"track_index": index}),

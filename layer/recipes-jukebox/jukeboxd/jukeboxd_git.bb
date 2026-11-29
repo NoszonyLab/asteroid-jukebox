@@ -1,7 +1,8 @@
 SUMMARY = "Spotify Connect player daemon for AsteroidOS"
-LICENSE = "MIT"
-LIC_FILES_CHKSUM = "file://LICENSE;md5=6e4ae1585b00988243cacaed4b09fc5c \
-                    file://daemon/LICENSE.spotifast;md5=75e786d61b6260d040dd6d30882fc381"
+HOMEPAGE = "https://github.com/NoszonyLab/asteroid-jukebox"
+LICENSE = "GPL-3.0-or-later & MIT"
+LIC_FILES_CHKSUM = "file://COPYING;md5=1ebbd3e34237af26da5dc08a4e440464 \
+                    file://third_party/spotifast/LICENSE;md5=75e786d61b6260d040dd6d30882fc381"
 
 SRC_URI = "${JUKEBOX_SRC_URI};name=jukebox \
            git://github.com/crmne/librespot.git;protocol=https;nobranch=1;name=librespot;destsuffix=librespot \
