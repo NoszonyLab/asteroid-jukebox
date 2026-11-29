@@ -24,7 +24,7 @@ in the same Wi-Fi. The watch keeps the sign-in in
 
 The daemon is started over D-Bus by the app. With no music and no app open it
 leaves after ten minutes. While music plays it keeps the watch awake through
-mce. Covers and up to 256 MB of songs are cached in `~/.cache/jukebox`.
+mce. Covers and up to 96 MB of songs are cached in `~/.cache/jukebox`.
 
 ## Building
 

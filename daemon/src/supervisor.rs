@@ -22,7 +22,8 @@ const FIRST_RETRY: Duration = Duration::from_secs(2);
 const LAST_RETRY: Duration = Duration::from_secs(60);
 /// Cheap for the radio, and the watch is heard over Bluetooth anyway.
 const BITRATE_KBPS: u16 = 160;
-const AUDIO_CACHE_BYTES: u64 = 256 * 1024 * 1024;
+/// The home directory shares a 1 GB root file system with everything else.
+const AUDIO_CACHE_BYTES: u64 = 96 * 1024 * 1024;
 const BUFFER_MS: u32 = 400;
 
 fn config(hub: &Hub) -> EngineConfig {
