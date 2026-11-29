@@ -11,6 +11,32 @@ Item {
     property var pop
     property int depth
     property var player: service.player
+    // Shown while it changes, and ahead of what the daemon says.
+    property int volume: player.volume || 0
+    property int step: 0
+
+    function changeVolume() {
+        var wanted = Math.max(0, Math.min(100, volume + step))
+        shown.restart()
+        if (wanted === volume)
+            return
+        volume = wanted
+        service.setVolume(volume)
+    }
+
+    Timer {
+        id: shown
+        interval: 1500
+        // From here on the daemon's word counts again.
+        onTriggered: page.volume = Qt.binding(function () { return page.player.volume || 0 })
+    }
+
+    Timer {
+        interval: 200
+        repeat: true
+        running: (down.repeating && down.containsPress) || (up.repeating && up.containsPress)
+        onTriggered: page.changeVolume()
+    }
 
     function clock(ms) {
         var seconds = Math.floor(ms / 1000)
@@ -107,7 +133,8 @@ Item {
         anchors.bottom: track.top
         font.pixelSize: Dims.l(4.5)
         opacity: 0.8
-        text: page.clock(service.position) + " / " + page.clock(player.duration_ms || 0)
+        text: shown.running ? page.volume + "%"
+                            : page.clock(service.position) + " / " + page.clock(player.duration_ms || 0)
     }
 
     Row {
@@ -117,8 +144,14 @@ Item {
 
         IconButton {
             width: Dims.l(13)
+            id: down
+            property bool repeating: false
             iconName: "ios-volume-down"
-            onClicked: service.setVolume(player.volume - 5)
+            onPressed: page.step = -5
+            onClicked: page.changeVolume()
+            onPressAndHold: repeating = true
+            onReleased: repeating = false
+            onCanceled: repeating = false
         }
         IconButton {
             width: Dims.l(13)
@@ -142,8 +175,14 @@ Item {
         }
         IconButton {
             width: Dims.l(13)
+            id: up
+            property bool repeating: false
             iconName: "ios-volume-up"
-            onClicked: service.setVolume(player.volume + 5)
+            onPressed: page.step = 5
+            onClicked: page.changeVolume()
+            onPressAndHold: repeating = true
+            onReleased: repeating = false
+            onCanceled: repeating = false
         }
     }
 
