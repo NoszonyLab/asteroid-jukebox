@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.asteroidos.Jukebox
+Exec=/usr/bin/jukeboxd
+SystemdService=jukeboxd.service

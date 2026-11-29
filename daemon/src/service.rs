@@ -38,14 +38,11 @@ pub struct Jukebox(Arc<Hub>);
 /// Answers are JSON: the QML side reads them with one call.
 #[interface(name = "org.asteroidos.Jukebox1")]
 impl Jukebox {
+    /// Asked now and then, also keeps the daemon from leaving while the app is
+    /// open.
     fn get_state(&self) -> String {
         self.0.touch();
         self.0.state_json()
-    }
-
-    /// Keeps the daemon from leaving while the app is open.
-    fn ping(&self) {
-        self.0.touch();
     }
 
     async fn library(&self) -> fdo::Result<String> {

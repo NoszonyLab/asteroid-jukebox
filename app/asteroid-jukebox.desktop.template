@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Categories=Applications;
+Exec=asteroid-jukebox
+Icon=ios-musical-note
+X-Asteroid-Center-Color=#7A3E9D
+X-Asteroid-Outer-Color=#12051C

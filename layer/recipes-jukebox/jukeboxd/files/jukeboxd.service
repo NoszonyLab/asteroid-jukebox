@@ -1,0 +1,11 @@
+[Unit]
+Description=Spotify Connect player
+After=pulseaudio.service
+ConditionUser=!root
+
+[Service]
+Type=dbus
+BusName=org.asteroidos.Jukebox
+ExecStart=/usr/bin/jukeboxd
+Restart=on-failure
+RestartSec=5

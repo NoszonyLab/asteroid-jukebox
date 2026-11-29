@@ -33,7 +33,6 @@ tokio = { version = "1", features = ["test-util"] }
 [profile.release]
 lto = "thin"
 codegen-units = 1
-strip = true
 
 # The published release pins rustls 0.22; this one shares the 0.23 of the rest.
 [patch.crates-io]
