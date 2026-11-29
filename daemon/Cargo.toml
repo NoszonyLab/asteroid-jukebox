@@ -20,6 +20,7 @@ anyhow = "1"
 env_logger = { version = "0.11", default-features = false }
 futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
 http = "1"
+libc = "0.2"
 # Only for reading the library: Soloist has no calls for it. rustls keeps
 # OpenSSL out; ca-certificates is in the image.
 librespot-core = { git = "https://github.com/crmne/librespot", rev = "46053103d75932e3fa66250d794d4dd827e67c93", default-features = false, features = ["rustls-tls-native-roots"] }

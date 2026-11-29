@@ -18,11 +18,11 @@ use serde_json::{Value, json};
 use sha1::{Digest as _, Sha1};
 use tokio::sync::watch;
 
-use crate::{paths::Paths, reads};
+use crate::{clock, paths::Paths, reads};
 
 /// A session keeps the radio busy, so an unused one is closed.
 const UNUSED_LIMIT: Duration = Duration::from_secs(120);
-const PAIR_LIMIT: Duration = Duration::from_secs(300);
+pub const PAIR_LIMIT: Duration = Duration::from_secs(300);
 const CONNECT_LIMIT: Duration = Duration::from_secs(20);
 const QUIT_LIMIT: Duration = Duration::from_secs(3);
 const LIKED_FRESH: Duration = Duration::from_secs(300);
@@ -31,7 +31,8 @@ type Liked = Option<(Instant, Arc<Vec<SpotifyUri>>)>;
 
 struct Open {
     session: Session,
-    used: Instant,
+    /// On the clock that counts sleep.
+    used: Duration,
 }
 
 pub struct Library {
@@ -122,7 +123,7 @@ impl Library {
         };
         if open
             .as_ref()
-            .is_some_and(|open| open.used.elapsed() > UNUSED_LIMIT)
+            .is_some_and(|open| clock::now().saturating_sub(open.used) > UNUSED_LIMIT)
             && let Some(open) = open.take()
         {
             open.session.shutdown();
@@ -136,7 +137,7 @@ impl Library {
     async fn session(&self) -> Result<Session> {
         let mut open = self.open.lock().await;
         if let Some(open) = open.as_mut().filter(|open| !open.session.is_invalid()) {
-            open.used = Instant::now();
+            open.used = clock::now();
             return Ok(open.session.clone());
         }
         let credentials = self
@@ -160,7 +161,7 @@ impl Library {
         self.keep(&session);
         *open = Some(Open {
             session: session.clone(),
-            used: Instant::now(),
+            used: clock::now(),
         });
         Ok(session)
     }

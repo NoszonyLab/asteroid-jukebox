@@ -3,7 +3,7 @@
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use anyhow::{Context as _, Result, anyhow};
@@ -14,7 +14,8 @@ use serde_json::{Value, json};
 use tokio::sync::watch;
 
 use crate::{
-    library::{Library, Row},
+    clock,
+    library::{Library, PAIR_LIMIT, Row},
     paths::{self, Paths},
     reads,
     soloist::{Client, Install, Item, Playback, Repeat, Status, repeat_commands},
@@ -79,12 +80,14 @@ pub struct Hub {
     client: Client,
     pub library: Library,
     login: Mutex<(Login, String)>,
-    pairing: Mutex<bool>,
+    /// Since when the library is announced, on the clock that counts sleep.
+    pairing: Mutex<Option<Duration>>,
     /// A song is being brought back after the player was started again.
     resuming: Mutex<bool>,
     playback: Mutex<Playback>,
     art: Mutex<(String, String)>,
-    touched: Mutex<Instant>,
+    /// On the clock that counts sleep.
+    touched: Mutex<Duration>,
     shown: watch::Sender<Shown>,
     this: std::sync::Weak<Self>,
 }
@@ -106,7 +109,7 @@ impl Hub {
             resuming: Mutex::default(),
             playback: Mutex::default(),
             art: Mutex::default(),
-            touched: Mutex::new(Instant::now()),
+            touched: Mutex::new(clock::now()),
             shown: watch::Sender::default(),
             this: this.clone(),
         })
@@ -118,14 +121,16 @@ impl Hub {
 
     /// Something asked for the daemon, so it is not idle.
     pub fn touch(&self) {
-        *lock(&self.touched) = Instant::now();
+        *lock(&self.touched) = clock::now();
     }
 
     pub fn idle_for(&self) -> Duration {
-        if self.status() == Status::Playing || *lock(&self.pairing) {
+        let pairing = lock(&self.pairing)
+            .is_some_and(|since| clock::now().saturating_sub(since) < PAIR_LIMIT);
+        if self.status() == Status::Playing || pairing {
             self.touch();
         }
-        lock(&self.touched).elapsed()
+        clock::now().saturating_sub(*lock(&self.touched))
     }
 
     fn status(&self) -> Status {
@@ -199,7 +204,7 @@ impl Hub {
         let (login, error) = lock(&self.login).clone();
         let playback = lock(&self.playback).clone();
         let art = lock(&self.art).clone();
-        let library = if *lock(&self.pairing) {
+        let library = if lock(&self.pairing).is_some() {
             LibraryState::Pairing
         } else if self.library.connected() {
             LibraryState::Ready
@@ -327,10 +332,10 @@ impl Hub {
         self.touch();
         {
             let mut pairing = lock(&self.pairing);
-            if *pairing {
+            if pairing.is_some() {
                 return;
             }
-            *pairing = true;
+            *pairing = Some(clock::now());
         }
         self.publish();
         let Some(hub) = self.this.upgrade() else {
@@ -340,7 +345,7 @@ impl Hub {
             if let Err(error) = hub.library.pair().await {
                 log::warn!("library: {error:#}");
             }
-            *lock(&hub.pairing) = false;
+            *lock(&hub.pairing) = None;
             hub.publish();
         });
     }
@@ -537,6 +542,20 @@ pub mod tests {
         assert!(hub.busy() && hub.watch().borrow().loading);
         hub.set_resuming(false);
         assert!(!hub.busy());
+    }
+
+    #[test]
+    fn music_and_a_fresh_announcement_are_not_idle() {
+        let hub = hub();
+        *lock(&hub.touched) = Duration::ZERO;
+        let idle = hub.idle_for();
+        assert!(idle > Duration::from_secs(1));
+        *lock(&hub.pairing) = Some(clock::now());
+        assert!(hub.idle_for() < Duration::from_secs(1));
+        *lock(&hub.touched) = Duration::ZERO;
+        *lock(&hub.pairing) = None;
+        hub.soloist_event(&soloist::tests::state("playing", 0));
+        assert!(hub.idle_for() < Duration::from_secs(1));
     }
 
     #[test]

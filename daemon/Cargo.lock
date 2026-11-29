@@ -1111,6 +1111,7 @@ dependencies = [
  "env_logger",
  "futures-util",
  "http",
+ "libc",
  "librespot-core",
  "librespot-discovery",
  "librespot-metadata",

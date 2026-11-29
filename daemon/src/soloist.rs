@@ -20,14 +20,17 @@ use tokio::{
 };
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message};
 
-use crate::hub::{Hub, Login};
+use crate::{
+    clock,
+    hub::{Hub, Login},
+};
 
 const START_LIMIT: Duration = Duration::from_secs(20);
 const ANSWER_LIMIT: Duration = Duration::from_secs(5);
 /// After this a command counts as never answered.
 const FORGET_LIMIT: Duration = Duration::from_secs(15);
 /// A song that did not come back by then must not start by itself.
-const RESUME_LIMIT_S: f64 = 45.0;
+const RESUME_LIMIT: Duration = Duration::from_secs(45);
 const FIRST_RETRY: Duration = Duration::from_secs(2);
 const LAST_RETRY: Duration = Duration::from_secs(60);
 const CACHE_MB: &str = "100";
@@ -328,7 +331,7 @@ enum Ended {
 /// Runs Soloist for as long as the daemon runs.
 pub async fn run(hub: Arc<Hub>, mut requests: Requests) {
     let mut wait = FIRST_RETRY;
-    let mut resume: Option<f64> = None;
+    let mut resume: Option<Duration> = None;
     loop {
         if !hub.install.program.exists() {
             hub.set_login(Login::Setup, "");
@@ -341,7 +344,7 @@ pub async fn run(hub: Arc<Hub>, mut requests: Requests) {
         match ended {
             Ended::OutputReplaced => {
                 log::warn!("PulseAudio was restarted, and Soloist is too");
-                resume = hub.busy().then(uptime_s);
+                resume = hub.busy().then(clock::now);
                 hub.set_resuming(resume.is_some());
                 hub.stopped(Login::Connecting, "");
                 continue;
@@ -372,14 +375,6 @@ fn modified(program: &Path) -> Option<SystemTime> {
     std::fs::metadata(program).ok()?.modified().ok()
 }
 
-/// Seconds since the boot, sleep included, unlike an `Instant`.
-fn uptime_s() -> f64 {
-    std::fs::read_to_string("/proc/uptime")
-        .ok()
-        .and_then(|text| text.split(' ').next()?.parse().ok())
-        .unwrap_or_default()
-}
-
 /// Waits, refusing what is asked meanwhile.
 async fn idle(requests: &mut Requests, wait: Duration) {
     let over = sleep(wait);
@@ -394,7 +389,7 @@ async fn idle(requests: &mut Requests, wait: Duration) {
     }
 }
 
-async fn run_once(hub: &Hub, requests: &mut Requests, resume: Option<f64>) -> Ended {
+async fn run_once(hub: &Hub, requests: &mut Requests, resume: Option<Duration>) -> Ended {
     hub.set_login(Login::Connecting, "");
     let mut child = match start(&hub.install, &hub.device).await {
         Ok(child) => child,
@@ -501,7 +496,7 @@ async fn serve(
     hub: &Hub,
     mut socket: Socket,
     requests: &mut Requests,
-    mut resume: Option<f64>,
+    mut resume: Option<Duration>,
 ) -> Result<()> {
     let mut waiting: VecDeque<Sent> = VecDeque::new();
     let restored = sleep(RESTORE_LIMIT);
@@ -548,7 +543,7 @@ async fn serve(
                 if event["type"] == "auth_state" && event["logged_in"] == true {
                     restoring = false;
                     own(&mut socket, &mut waiting, "get_state").await?;
-                    if resume.take().is_some_and(|since| uptime_s() - since < RESUME_LIMIT_S) {
+                    if resume.take().is_some_and(|since| clock::now().saturating_sub(since) < RESUME_LIMIT) {
                         own(&mut socket, &mut waiting, "play").await?;
                     }
                     hub.set_resuming(false);

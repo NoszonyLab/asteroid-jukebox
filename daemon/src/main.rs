@@ -1,5 +1,6 @@
 //! `jukeboxd`: plays Spotify on the watch, for the Jukebox app.
 
+mod clock;
 mod hub;
 mod library;
 mod paths;
@@ -17,8 +18,8 @@ use crate::{hub::Hub, paths::Paths, soloist::Install};
 
 /// A Spotify connection costs battery: with no music and no app, it ends.
 /// D-Bus starts the daemon again when the app asks for it.
-const IDLE_LIMIT: Duration = Duration::from_secs(600);
-const IDLE_CHECK: Duration = Duration::from_secs(60);
+const IDLE_LIMIT: Duration = Duration::from_secs(180);
+const IDLE_CHECK: Duration = Duration::from_secs(30);
 const SOLOIST: &str = "/opt/soloist/soloist";
 
 #[tokio::main(worker_threads = 2)]
@@ -41,12 +42,12 @@ async fn main() -> Result<()> {
 
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
-    let mut idle = tokio::time::interval(IDLE_CHECK);
+    let mut idle = clock::ticks(IDLE_CHECK);
     loop {
         tokio::select! {
             _ = terminate.recv() => break,
             _ = interrupt.recv() => break,
-            _ = idle.tick() => {
+            Some(()) = idle.recv() => {
                 hub.library.close_unused().await;
                 if hub.idle_for() > IDLE_LIMIT {
                     log::info!("idle, leaving");

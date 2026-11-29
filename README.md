@@ -33,7 +33,7 @@ code follow [Spotifast](https://github.com/crmne/spotifast) (MIT).
 ## Power
 
 The daemon is started over D-Bus by the app. With no music and no app open it
-leaves after ten minutes, and Soloist with it. While music plays,
+leaves after three minutes, sleep included, and Soloist with it. While music plays,
 `jukebox-powerd` holds a wake lock and keeps the CPU at 533 MHz or more: with the
 display off it would stay near 270 MHz, at which Soloist plays at 39 % of its
 pace.
