@@ -4,16 +4,18 @@
 use std::{collections::HashMap, sync::Arc};
 
 use serde::Serialize;
+use serde_json::{Value, json};
 use zbus::{
     Connection, fdo, interface,
     object_server::SignalEmitter,
-    zvariant::{ObjectPath, OwnedValue, Value},
+    zvariant::{self, ObjectPath, OwnedValue},
 };
 
 use crate::{
-    engine::{LoadSpec, PlayerCommand, RepeatMode},
-    hub::{Hub, Login, Order, Shown, from_percent},
+    hub::{Hub, Login, Shown},
+    library::Row,
     reads,
+    soloist::Repeat,
 };
 
 pub const NAME: &str = "org.asteroidos.Jukebox";
@@ -28,7 +30,7 @@ fn failed(error: anyhow::Error) -> fdo::Error {
     fdo::Error::Failed(format!("{error:#}"))
 }
 
-fn json(value: anyhow::Result<impl Serialize>) -> fdo::Result<String> {
+fn rows(value: anyhow::Result<impl Serialize>) -> fdo::Result<String> {
     let value = value.map_err(failed)?;
     serde_json::to_string(&value).map_err(|error| fdo::Error::Failed(error.to_string()))
 }
@@ -47,102 +49,107 @@ impl Jukebox {
 
     async fn library(&self) -> fdo::Result<String> {
         self.0.touch();
-        json(self.0.library().await)
+        let answer = self.0.library.playlists().await;
+        self.0.refresh();
+        rows(answer)
+    }
+
+    /// Announces the library for pairing in a Spotify app.
+    fn connect_library(&self) {
+        self.0.connect_library();
+    }
+
+    async fn forget_library(&self) {
+        self.0.forget_library().await;
     }
 
     async fn tracks(&self, list: &str, offset: u32, limit: u32) -> fdo::Result<String> {
         self.0.touch();
         let limit = limit.clamp(1, PAGE_MAX);
-        if list == "liked" {
-            json(self.0.liked(offset, limit).await)
+        let answer = if list == "liked" {
+            self.0.library.liked_page(offset, limit).await
         } else if reads::is_playlist(list) {
-            json(self.0.playlist(list, offset, limit).await)
+            self.0.library.playlist(list, offset, limit).await
         } else {
-            Err(fdo::Error::InvalidArgs(format!("not a list: {list}")))
-        }
+            return Err(fdo::Error::InvalidArgs(format!("not a list: {list}")));
+        };
+        self.0.refresh();
+        rows(answer)
     }
 
     async fn queue(&self) -> fdo::Result<String> {
-        self.0.touch();
-        json(self.0.queue(QUEUE_ROWS).await)
+        rows(self.0.queue(QUEUE_ROWS).await)
     }
 
     /// Plays a list from one of its rows; an empty track with index -1 plays
-    /// it from the start, or from anywhere when shuffled.
-    fn play(&self, list: &str, track: &str, index: i32) -> fdo::Result<()> {
-        let mut spec = LoadSpec {
-            play: true,
-            shuffle: Some(self.0.shuffled()),
-            ..LoadSpec::default()
-        };
-        if list == "liked" {
+    /// it from the start.
+    async fn play(&self, list: &str, track: &str, index: i32) -> fdo::Result<()> {
+        let row = if list == "liked" {
             // Spotify may keep these in another order than the rows shown, so
             // the song is named instead of counted.
-            let username = self.0.username().map_err(failed)?;
-            spec.context_uri = Some(reads::liked_context(&username));
-            spec.offset_uri = (!track.is_empty()).then(|| track.to_string());
+            reads::playable(track).map(|_| Row::Track(track.to_string()))
         } else if reads::is_playlist(list) {
-            spec.context_uri = Some(list.to_string());
-            spec.offset_index = u32::try_from(index).ok();
+            u32::try_from(index).ok().map(Row::Index)
         } else {
             return Err(fdo::Error::InvalidArgs(format!("not a list: {list}")));
-        }
-        self.command(PlayerCommand::Load(spec))
+        };
+        self.0.play(list, track, row).await.map_err(failed)
     }
 
-    fn toggle(&self) -> fdo::Result<()> {
-        self.command(PlayerCommand::Toggle)
+    async fn toggle(&self) -> fdo::Result<()> {
+        self.0.toggle().await.map_err(failed)
     }
 
-    fn next(&self) -> fdo::Result<()> {
-        self.command(PlayerCommand::Next)
+    async fn next(&self) -> fdo::Result<()> {
+        send(&self.0, json!({"command": "skip_next"})).await
     }
 
-    fn previous(&self) -> fdo::Result<()> {
-        self.command(PlayerCommand::Previous)
+    async fn previous(&self) -> fdo::Result<()> {
+        send(&self.0, json!({"command": "skip_prev"})).await
     }
 
-    fn seek(&self, position_ms: u32) -> fdo::Result<()> {
-        self.command(PlayerCommand::Seek(position_ms))
+    async fn seek(&self, position_ms: u32) -> fdo::Result<()> {
+        send(&self.0, seek(position_ms)).await
     }
 
-    fn set_volume(&self, percent: u32) -> fdo::Result<()> {
-        self.command(PlayerCommand::Volume(from_percent(percent)))
+    async fn set_volume(&self, percent: u32) -> fdo::Result<()> {
+        send(&self.0, volume(percent)).await
     }
 
-    fn toggle_shuffle(&self) -> fdo::Result<()> {
-        self.command(PlayerCommand::Shuffle(!self.0.shuffled()))
+    async fn toggle_shuffle(&self) -> fdo::Result<()> {
+        self.0.toggle_shuffle().await.map_err(failed)
     }
 
-    fn next_repeat(&self) -> fdo::Result<()> {
-        self.command(PlayerCommand::Repeat(self.0.next_repeat()))
+    async fn next_repeat(&self) -> fdo::Result<()> {
+        self.0.next_repeat().await.map_err(failed)
     }
 
-    fn add_to_queue(&self, uri: &str) -> fdo::Result<()> {
+    async fn add_to_queue(&self, uri: &str) -> fdo::Result<()> {
         if reads::playable(uri).is_none() {
             return Err(fdo::Error::InvalidArgs(format!("not a song: {uri}")));
         }
-        self.command(PlayerCommand::AddToQueue(uri.to_string()))
+        send(&self.0, json!({"command": "add_to_queue", "uri": uri})).await
     }
 
     /// Takes the music over from the device that plays it.
-    fn transfer_here(&self) -> fdo::Result<()> {
-        self.command(PlayerCommand::Transfer)
-    }
-
-    fn logout(&self) {
-        self.0.touch();
-        self.0.order(Order::Logout);
+    async fn transfer_here(&self) -> fdo::Result<()> {
+        send(&self.0, json!({"command": "activate"})).await
     }
 
     #[zbus(signal)]
     async fn state_changed(emitter: &SignalEmitter<'_>, state: &str) -> zbus::Result<()>;
 }
 
-impl Jukebox {
-    fn command(&self, command: PlayerCommand) -> fdo::Result<()> {
-        self.0.command(command).map_err(failed)
-    }
+async fn send(hub: &Hub, body: Value) -> fdo::Result<()> {
+    hub.send(body).await.map(drop).map_err(failed)
+}
+
+fn seek(position_ms: u32) -> Value {
+    json!({"command": "seek", "position_ms": position_ms})
+}
+
+fn volume(percent: u32) -> Value {
+    json!({"command": "set_volume", "volume": percent.min(100)})
 }
 
 struct Root;
@@ -188,43 +195,38 @@ impl Player {
     fn shown(&self) -> Shown {
         self.0.watch().borrow().clone()
     }
-
-    fn command(&self, command: PlayerCommand) -> fdo::Result<()> {
-        self.0.command(command).map_err(failed)
-    }
 }
 
 #[interface(name = "org.mpris.MediaPlayer2.Player")]
 impl Player {
-    fn next(&self) -> fdo::Result<()> {
-        self.command(PlayerCommand::Next)
+    async fn next(&self) -> fdo::Result<()> {
+        send(&self.0, json!({"command": "skip_next"})).await
     }
-    fn previous(&self) -> fdo::Result<()> {
-        self.command(PlayerCommand::Previous)
+    async fn previous(&self) -> fdo::Result<()> {
+        send(&self.0, json!({"command": "skip_prev"})).await
     }
-    fn pause(&self) -> fdo::Result<()> {
-        self.0.set_playing(false).map_err(failed)
+    async fn pause(&self) -> fdo::Result<()> {
+        self.0.set_playing(false).await.map_err(failed)
     }
-    fn play(&self) -> fdo::Result<()> {
-        self.0.set_playing(true).map_err(failed)
+    async fn play(&self) -> fdo::Result<()> {
+        self.0.set_playing(true).await.map_err(failed)
     }
-    fn play_pause(&self) -> fdo::Result<()> {
-        self.command(PlayerCommand::Toggle)
+    async fn play_pause(&self) -> fdo::Result<()> {
+        self.0.toggle().await.map_err(failed)
     }
-    fn stop(&self) -> fdo::Result<()> {
-        self.0.set_playing(false).map_err(failed)
+    async fn stop(&self) -> fdo::Result<()> {
+        self.0.set_playing(false).await.map_err(failed)
     }
-    fn seek(&self, offset_us: i64) -> fdo::Result<()> {
+    async fn seek(&self, offset_us: i64) -> fdo::Result<()> {
         let target = i64::from(self.0.position_ms()) + offset_us / 1000;
-        self.command(PlayerCommand::Seek(target.clamp(0, u32::MAX.into()) as u32))
+        send(&self.0, seek(target.clamp(0, u32::MAX.into()) as u32)).await
     }
-    fn set_position(&self, track: ObjectPath<'_>, position_us: i64) -> fdo::Result<()> {
-        let shown = self.shown();
+    async fn set_position(&self, track: ObjectPath<'_>, position_us: i64) -> fdo::Result<()> {
         let position = position_us / 1000;
-        if track.as_str() != track_path(&shown.uri) || position < 0 {
+        if track.as_str() != track_path(&self.shown().uri) || position < 0 {
             return Ok(());
         }
-        self.command(PlayerCommand::Seek(position.min(u32::MAX.into()) as u32))
+        send(&self.0, seek(position.min(u32::MAX.into()) as u32)).await
     }
     fn open_uri(&self, _uri: &str) -> fdo::Result<()> {
         Err(fdo::Error::NotSupported("OpenUri".into()))
@@ -246,13 +248,13 @@ impl Player {
         }
     }
     #[zbus(property)]
-    fn set_loop_status(&self, value: &str) -> zbus::Result<()> {
+    async fn set_loop_status(&self, value: &str) -> zbus::Result<()> {
         let mode = match value {
-            "Track" => RepeatMode::Track,
-            "Playlist" => RepeatMode::Context,
-            _ => RepeatMode::Off,
+            "Track" => Repeat::Track,
+            "Playlist" => Repeat::Context,
+            _ => Repeat::Off,
         };
-        Ok(self.command(PlayerCommand::Repeat(mode))?)
+        Ok(self.0.set_repeat(mode).await.map_err(failed)?)
     }
     #[zbus(property)]
     fn rate(&self) -> f64 {
@@ -271,8 +273,8 @@ impl Player {
         self.shown().shuffle
     }
     #[zbus(property)]
-    fn set_shuffle(&self, value: bool) -> zbus::Result<()> {
-        Ok(self.command(PlayerCommand::Shuffle(value))?)
+    async fn set_shuffle(&self, value: bool) -> zbus::Result<()> {
+        Ok(self.0.set_shuffle(value).await.map_err(failed)?)
     }
     #[zbus(property)]
     fn metadata(&self) -> HashMap<String, OwnedValue> {
@@ -283,9 +285,9 @@ impl Player {
         f64::from(self.shown().volume) / 100.0
     }
     #[zbus(property)]
-    fn set_volume(&self, value: f64) -> zbus::Result<()> {
+    async fn set_volume(&self, value: f64) -> zbus::Result<()> {
         let percent = (value.clamp(0.0, 1.0) * 100.0).round() as u32;
-        Ok(self.command(PlayerCommand::Volume(from_percent(percent)))?)
+        Ok(send(&self.0, volume(percent)).await?)
     }
     #[zbus(property(emits_changed_signal = "false"))]
     fn position(&self) -> i64 {
@@ -338,7 +340,7 @@ fn track_path(uri: &str) -> String {
 
 fn metadata(shown: &Shown) -> HashMap<String, OwnedValue> {
     let mut map = HashMap::new();
-    let mut put = |key: &str, value: Value<'_>| {
+    let mut put = |key: &str, value: zvariant::Value<'_>| {
         if let Ok(value) = value.try_to_owned() {
             map.insert(key.to_string(), value);
         }
@@ -422,6 +424,8 @@ pub async fn announce(hub: Arc<Hub>, connection: Connection) -> zbus::Result<()>
 
 fn describe(login: Login) -> &'static str {
     match login {
+        Login::Setup => "Soloist is not installed",
+        Login::Expired => "Soloist has expired",
         Login::Pairing => "waiting to be chosen in a Spotify app",
         Login::Connecting => "connecting",
         Login::Online => "online",

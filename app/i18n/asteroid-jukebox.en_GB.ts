@@ -8,12 +8,20 @@
         <translation>Jukebox</translation>
     </message>
     <message id="id-pair">
-        <source>&lt;h3&gt;Sign in&lt;/h3&gt;In Spotify on a phone in the same Wi-Fi, choose %1 as the device.</source>
-        <translation>&lt;h3&gt;Sign in&lt;/h3&gt;In Spotify on a phone in the same Wi-Fi, choose %1 as the device.</translation>
+        <source>&lt;h3&gt;Sign in&lt;/h3&gt;In Spotify on a phone in the same Wi-Fi, choose %1 as the device. Keep the screen on.</source>
+        <translation>&lt;h3&gt;Sign in&lt;/h3&gt;In Spotify on a phone in the same Wi-Fi, choose %1 as the device. Keep the screen on.</translation>
     </message>
     <message id="id-offline">
-        <source>&lt;h3&gt;Offline&lt;/h3&gt;Spotify cannot be reached.</source>
-        <translation>&lt;h3&gt;Offline&lt;/h3&gt;Spotify cannot be reached.</translation>
+        <source>&lt;h3&gt;Offline&lt;/h3&gt;No connection to Spotify. If it lasts, choose %1 in Spotify again.</source>
+        <translation>&lt;h3&gt;Offline&lt;/h3&gt;No connection to Spotify. If it lasts, choose %1 in Spotify again.</translation>
+    </message>
+    <message id="id-setup">
+        <source>&lt;h3&gt;No player&lt;/h3&gt;Spotify Soloist is not installed.</source>
+        <translation>&lt;h3&gt;No player&lt;/h3&gt;Spotify Soloist is not installed.</translation>
+    </message>
+    <message id="id-expired">
+        <source>&lt;h3&gt;Update needed&lt;/h3&gt;This Spotify Soloist has expired.</source>
+        <translation>&lt;h3&gt;Update needed&lt;/h3&gt;This Spotify Soloist has expired.</translation>
     </message>
     <message id="id-connecting">
         <source>Connecting</source>
@@ -22,6 +30,18 @@
     <message id="id-liked">
         <source>Liked songs</source>
         <translation>Liked songs</translation>
+    </message>
+    <message id="id-connect-library">
+        <source>Connect library</source>
+        <translation>Connect library</translation>
+    </message>
+    <message id="id-library-hint">
+        <source>Playlists and liked songs</source>
+        <translation>Playlists and liked songs</translation>
+    </message>
+    <message id="id-choose">
+        <source>Choose in Spotify:</source>
+        <translation>Choose in Spotify:</translation>
     </message>
     <message id="id-retry">
         <source>Try again</source>
@@ -34,13 +54,13 @@
             <numerusform>%n songs</numerusform>
         </translation>
     </message>
-    <message id="id-sign-out">
-        <source>Sign out</source>
-        <translation>Sign out</translation>
+    <message id="id-disconnect">
+        <source>Disconnect library</source>
+        <translation>Disconnect library</translation>
     </message>
-    <message id="id-hold-to-sign-out">
-        <source>Hold to sign out</source>
-        <translation>Hold to sign out</translation>
+    <message id="id-hold-to-disconnect">
+        <source>Hold to disconnect</source>
+        <translation>Hold to disconnect</translation>
     </message>
     <message id="id-queued">
         <source>Added to the queue</source>

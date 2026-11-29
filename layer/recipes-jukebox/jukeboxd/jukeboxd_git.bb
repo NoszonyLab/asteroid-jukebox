@@ -8,18 +8,22 @@ SRC_URI = "${JUKEBOX_SRC_URI};name=jukebox \
            git://github.com/crmne/hyper-proxy2.git;protocol=https;nobranch=1;name=hyperproxy;destsuffix=hyper-proxy2 \
            file://jukeboxd.service \
            file://org.asteroidos.Jukebox.service \
+           file://jukebox-powerd.service \
+           file://org.asteroidos.JukeboxPower.service \
+           file://org.asteroidos.JukeboxPower.conf \
 "
 SRCREV_jukebox = "${AUTOREV}"
 SRCREV_librespot = "46053103d75932e3fa66250d794d4dd827e67c93"
 SRCREV_hyperproxy = "efca4811371ddae81c06be168de54194938d70b1"
 SRCREV_FORMAT = "jukebox"
-PV = "0.1.0+git"
+PV = "0.2.0+git"
 require jukeboxd-crates.inc
 
-inherit cargo pkgconfig
+inherit cargo
 
-DEPENDS += "pulseaudio"
-RDEPENDS:${PN} += "ca-certificates"
+# Soloist, which is Spotify's and not in the package, needs libatomic and plays
+# through PulseAudio.
+RDEPENDS:${PN} += "ca-certificates libatomic libpulse"
 
 CARGO_SRC_DIR = "daemon"
 
@@ -43,6 +47,11 @@ do_install:append() {
     install -Dm 0644 ${UNPACKDIR}/jukeboxd.service ${D}${systemd_user_unitdir}/jukeboxd.service
     install -Dm 0644 ${UNPACKDIR}/org.asteroidos.Jukebox.service \
         ${D}${datadir}/dbus-1/services/org.asteroidos.Jukebox.service
+    install -Dm 0644 ${UNPACKDIR}/jukebox-powerd.service ${D}${systemd_system_unitdir}/jukebox-powerd.service
+    install -Dm 0644 ${UNPACKDIR}/org.asteroidos.JukeboxPower.service \
+        ${D}${datadir}/dbus-1/system-services/org.asteroidos.JukeboxPower.service
+    install -Dm 0644 ${UNPACKDIR}/org.asteroidos.JukeboxPower.conf \
+        ${D}${datadir}/dbus-1/system.d/org.asteroidos.JukeboxPower.conf
 }
 
-FILES:${PN} += "${systemd_user_unitdir} ${datadir}/dbus-1/services"
+FILES:${PN} += "${systemd_user_unitdir} ${systemd_system_unitdir} ${datadir}/dbus-1"

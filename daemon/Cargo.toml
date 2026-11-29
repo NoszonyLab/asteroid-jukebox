@@ -1,30 +1,39 @@
 [package]
 name = "jukeboxd"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT"
-description = "Spotify Connect player daemon for AsteroidOS"
+description = "Spotify player daemon for AsteroidOS, on top of Spotify Soloist"
+default-run = "jukeboxd"
+
+[[bin]]
+name = "jukeboxd"
+path = "src/main.rs"
+
+[[bin]]
+name = "jukebox-powerd"
+path = "src/powerd.rs"
 
 [dependencies]
 anyhow = "1"
 env_logger = { version = "0.11", default-features = false }
-futures-util = { version = "0.3", default-features = false, features = ["std"] }
-libpulse-binding = "2"
-libpulse-simple-binding = "2"
-# rustls keeps OpenSSL out; ca-certificates is in the image.
-librespot-connect = { git = "https://github.com/crmne/librespot", rev = "46053103d75932e3fa66250d794d4dd827e67c93", default-features = false }
+futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
+http = "1"
+# Only for reading the library: Soloist has no calls for it. rustls keeps
+# OpenSSL out; ca-certificates is in the image.
 librespot-core = { git = "https://github.com/crmne/librespot", rev = "46053103d75932e3fa66250d794d4dd827e67c93", default-features = false, features = ["rustls-tls-native-roots"] }
 librespot-discovery = { git = "https://github.com/crmne/librespot", rev = "46053103d75932e3fa66250d794d4dd827e67c93", default-features = false, features = ["with-libmdns", "rustls-tls-native-roots"] }
 librespot-metadata = { git = "https://github.com/crmne/librespot", rev = "46053103d75932e3fa66250d794d4dd827e67c93", default-features = false, features = ["rustls-tls-native-roots"] }
-librespot-playback = { git = "https://github.com/crmne/librespot", rev = "46053103d75932e3fa66250d794d4dd827e67c93", default-features = false, features = ["rustls-tls-native-roots"] }
 librespot-protocol = { git = "https://github.com/crmne/librespot", rev = "46053103d75932e3fa66250d794d4dd827e67c93" }
 log = "0.4"
 protobuf = "3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha1 = "0.10"
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "signal"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "signal", "process", "fs", "net"] }
+# The loopback API of Soloist. Already in the tree through librespot.
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "handshake"] }
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 
 [dev-dependencies]

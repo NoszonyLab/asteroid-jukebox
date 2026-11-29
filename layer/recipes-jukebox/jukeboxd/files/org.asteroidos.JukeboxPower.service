@@ -1,0 +1,5 @@
+[D-BUS Service]
+Name=org.asteroidos.JukeboxPower
+Exec=/usr/bin/jukebox-powerd
+User=root
+SystemdService=jukebox-powerd.service

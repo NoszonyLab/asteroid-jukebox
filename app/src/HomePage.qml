@@ -9,10 +9,17 @@ Item {
     property var playerComponent
     property var tracksComponent
     property bool failed: false
-    property bool online: service.login === "online"
+    property string library: service.player.library || "none"
 
-    onOnlineChanged: if (online && playlists.count === 0) load()
-    Component.onCompleted: if (online) load()
+    onLibraryChanged: {
+        if (library === "ready" && playlists.count === 0)
+            load()
+        else if (library === "none") {
+            playlists.clear()
+            failed = false
+        }
+    }
+    Component.onCompleted: if (library === "ready" && playlists.count === 0) load()
 
     function load() {
         failed = false
@@ -50,10 +57,27 @@ Item {
 
             RowDelegate {
                 width: page.width
+                height: visible ? Dims.l(20) : 0
+                visible: page.library === "ready"
                 iconName: "ios-heart"
                 //% "Liked songs"
                 title: qsTrId("id-liked")
                 onClicked: page.open("liked", title)
+            }
+
+            RowDelegate {
+                width: page.width
+                height: visible ? Dims.l(20) : 0
+                visible: page.library !== "ready"
+                iconName: page.library === "pairing" ? "ios-phone-portrait" : "ios-albums-outline"
+                //% "Choose in Spotify:"
+                title: page.library === "pairing" ? qsTrId("id-choose")
+                                                  //% "Connect library"
+                                                  : qsTrId("id-connect-library")
+                //% "Playlists and liked songs"
+                subtitle: page.library === "pairing" ? service.player.library_device
+                                                     : qsTrId("id-library-hint")
+                onClicked: if (page.library === "none") service.connectLibrary()
             }
 
             RowDelegate {
@@ -81,12 +105,14 @@ Item {
 
             RowDelegate {
                 width: page.width
+                height: visible ? Dims.l(20) : 0
+                visible: page.library === "ready"
                 iconName: "ios-log-out"
-                //% "Sign out"
-                title: qsTrId("id-sign-out")
-                //% "Hold to sign out"
-                subtitle: qsTrId("id-hold-to-sign-out")
-                onHeld: service.logout()
+                //% "Disconnect library"
+                title: qsTrId("id-disconnect")
+                //% "Hold to disconnect"
+                subtitle: qsTrId("id-hold-to-disconnect")
+                onHeld: service.forgetLibrary()
             }
 
             Item { width: 1; height: Dims.h(20) }

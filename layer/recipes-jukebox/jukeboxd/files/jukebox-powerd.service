@@ -1,0 +1,13 @@
+[Unit]
+Description=Keeps the watch awake while Jukebox plays
+
+[Service]
+Type=dbus
+BusName=org.asteroidos.JukeboxPower
+ExecStart=/usr/bin/jukebox-powerd
+ExecStopPost=/usr/bin/jukebox-powerd --release
+CapabilityBoundingSet=CAP_BLOCK_SUSPEND
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+PrivateNetwork=yes

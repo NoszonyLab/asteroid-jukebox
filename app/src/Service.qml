@@ -51,7 +51,8 @@ Item {
     function previous() { call("Previous", []) }
     function toggleShuffle() { call("ToggleShuffle", []) }
     function nextRepeat() { call("NextRepeat", []) }
-    function logout() { call("Logout", []) }
+    function connectLibrary() { call("ConnectLibrary", [], refresh) }
+    function forgetLibrary() { call("ForgetLibrary", [], refresh) }
 
     function addToQueue(uri, done) {
         call("AddToQueue", [{ "type": "s", "value": uri }], done)

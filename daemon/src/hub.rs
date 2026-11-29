@@ -1,4 +1,4 @@
-//! What the supervisor, the D-Bus services and the player share.
+//! What the player, the library and the D-Bus services share.
 
 use std::{
     path::PathBuf,
@@ -6,38 +6,55 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Result, anyhow};
-use librespot_core::{Session, SpotifyUri};
+use anyhow::{Context as _, Result, anyhow};
+use http::Request;
+use librespot_core::http_client::HttpClient;
 use serde::Serialize;
-use tokio::sync::{mpsc, watch};
+use serde_json::{Value, json};
+use tokio::sync::watch;
 
 use crate::{
-    engine::{Engine, EngineEvent, KeptPlayer, LocalState, Playback, PlayerCommand, RepeatMode},
+    library::{Library, Row},
     paths::{self, Paths},
     reads,
+    soloist::{Client, Install, Item, Playback, Repeat, Status, repeat_commands},
 };
 
-const LIKED_FRESH: Duration = Duration::from_secs(300);
 const COVERS_KEPT: usize = 100;
+const COVER_HOST: &str = "https://i.scdn.co/image/";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Login {
-    /// No sign-in: the watch waits to be chosen in a Spotify app.
+    /// Soloist is not on the watch.
+    Setup,
+    /// Nobody is signed in: the watch waits to be chosen in a Spotify app.
     Pairing,
     #[default]
     Connecting,
     Online,
-    /// Spotify cannot be reached; it is tried again.
+    /// The player does not run; it is started again.
     Offline,
+    /// This build of Soloist is too old to play.
+    Expired,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LibraryState {
+    #[default]
+    None,
+    Pairing,
+    Ready,
 }
 
 /// What the interface shows, without the position: that one moves by itself.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Shown {
     pub login: Login,
+    pub library: LibraryState,
     pub device: String,
-    pub username: String,
+    pub library_device: String,
     pub playing: bool,
     pub loading: bool,
     pub active: bool,
@@ -48,34 +65,28 @@ pub struct Shown {
     /// A local file, empty until it is fetched.
     pub art: String,
     pub duration_ms: u32,
-    pub volume: u16,
+    pub volume: u8,
     pub shuffle: bool,
     pub repeat: &'static str,
     pub error: String,
     pub seeks: u64,
 }
 
-pub enum Order {
-    SessionEnded,
-    Stalled,
-    Logout,
-}
-
-type Liked = Option<(Instant, String, Arc<Vec<SpotifyUri>>)>;
-
 pub struct Hub {
     pub device: String,
-    pub paths: Paths,
-    engine: Mutex<Option<Arc<Engine>>>,
-    /// The player a dropped session left, until the next one takes it over.
-    kept: Mutex<Option<KeptPlayer>>,
+    pub install: Install,
+    paths: Paths,
+    client: Client,
+    pub library: Library,
     login: Mutex<(Login, String)>,
-    state: Mutex<LocalState>,
+    pairing: Mutex<bool>,
+    /// A song is being brought back after the player was started again.
+    resuming: Mutex<bool>,
+    playback: Mutex<Playback>,
     art: Mutex<(String, String)>,
-    liked: Mutex<Liked>,
     touched: Mutex<Instant>,
     shown: watch::Sender<Shown>,
-    orders: mpsc::UnboundedSender<Order>,
+    this: std::sync::Weak<Self>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -83,30 +94,26 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Hub {
-    pub fn new(device: String, paths: Paths) -> (Arc<Self>, mpsc::UnboundedReceiver<Order>) {
-        let (orders, received) = mpsc::unbounded_channel();
-        let hub = Arc::new(Self {
+    pub fn new(device: String, paths: Paths, install: Install, client: Client) -> Arc<Self> {
+        Arc::new_cyclic(|this| Self {
+            library: Library::new(paths.clone(), &device),
             device,
+            install,
             paths,
-            engine: Mutex::default(),
-            kept: Mutex::default(),
+            client,
             login: Mutex::default(),
-            state: Mutex::default(),
+            pairing: Mutex::default(),
+            resuming: Mutex::default(),
+            playback: Mutex::default(),
             art: Mutex::default(),
-            liked: Mutex::default(),
             touched: Mutex::new(Instant::now()),
             shown: watch::Sender::default(),
-            orders,
-        });
-        (hub, received)
+            this: this.clone(),
+        })
     }
 
     pub fn watch(&self) -> watch::Receiver<Shown> {
         self.shown.subscribe()
-    }
-
-    pub fn order(&self, order: Order) {
-        let _ = self.orders.send(order);
     }
 
     /// Something asked for the daemon, so it is not idle.
@@ -115,16 +122,29 @@ impl Hub {
     }
 
     pub fn idle_for(&self) -> Duration {
-        if self.audible() {
+        if self.status() == Status::Playing || *lock(&self.pairing) {
             self.touch();
         }
         lock(&self.touched).elapsed()
     }
 
-    /// Music is coming out, as opposed to waiting for the network.
-    pub fn audible(&self) -> bool {
-        let state = lock(&self.state);
-        state.playback == Playback::Playing && !state.loading
+    fn status(&self) -> Status {
+        let playback = lock(&self.playback);
+        if playback.active {
+            playback.status
+        } else {
+            Status::Idle
+        }
+    }
+
+    /// Sound is coming out, or is about to.
+    pub fn busy(&self) -> bool {
+        *lock(&self.resuming) || lock(&self.playback).busy()
+    }
+
+    pub fn set_resuming(&self, resuming: bool) {
+        *lock(&self.resuming) = resuming;
+        self.publish();
     }
 
     pub fn set_login(&self, login: Login, error: impl Into<String>) {
@@ -132,54 +152,43 @@ impl Hub {
         self.publish();
     }
 
-    pub fn set_engine(&self, engine: Option<Arc<Engine>>) {
-        if let Some(engine) = &engine {
-            *lock(&self.state) = engine.state();
-            lock(&self.kept).take();
-        }
-        *lock(&self.engine) = engine;
-        self.publish();
+    /// The player is gone, and with it what it played.
+    pub fn stopped(&self, login: Login, error: impl Into<String>) {
+        *lock(&self.playback) = Playback::default();
+        self.set_login(login, error);
     }
 
-    pub fn keep(&self, kept: Option<KeptPlayer>) {
-        *lock(&self.kept) = kept;
-    }
-
-    pub fn engine(&self) -> Option<Arc<Engine>> {
-        lock(&self.engine).clone()
-    }
-
-    fn online(&self) -> Result<Arc<Engine>> {
-        self.engine()
-            .ok_or_else(|| anyhow!("Not connected to Spotify"))
-    }
-
-    fn session(&self) -> Result<Session> {
-        Ok(self.online()?.session().clone())
-    }
-
-    pub fn forget_account(&self) {
-        *lock(&self.state) = LocalState::default();
-        *lock(&self.liked) = None;
-        *lock(&self.art) = Default::default();
-        self.publish();
-    }
-
-    pub fn engine_event(self: &Arc<Self>, event: EngineEvent) {
-        match event {
-            EngineEvent::State(state) => {
-                *lock(&self.state) = state;
-                self.publish();
-                self.fetch_art();
+    pub fn soloist_event(&self, event: &Value) {
+        if event["type"] == "auth_state" {
+            let was = lock(&self.login).0;
+            let login = if event["logged_in"] == true {
+                self.paths.set_signed_in(true);
+                Login::Online
+            } else {
+                *lock(&self.playback) = Playback::default();
+                // A stored sign-in that does not come back, as without a
+                // network, is not a missing one; one that ends is.
+                if was != Login::Online && self.paths.signed_in() {
+                    Login::Offline
+                } else {
+                    self.paths.set_signed_in(false);
+                    Login::Pairing
+                }
+            };
+            if let Some(active) = event["is_active"].as_bool() {
+                lock(&self.playback).active = active;
             }
-            EngineEvent::SessionEnded => self.order(Order::SessionEnded),
-            EngineEvent::Stalled => self.order(Order::Stalled),
+            self.set_login(login, "");
+        } else if lock(&self.playback).apply(event) {
+            self.publish();
+            self.fetch_art();
         }
     }
 
     fn publish(&self) {
-        let shown = self.compose();
+        // Composed inside, or an older state could replace a newer one.
         self.shown.send_if_modified(|last| {
+            let shown = self.compose();
             let changed = *last != shown;
             *last = shown;
             changed
@@ -187,41 +196,47 @@ impl Hub {
     }
 
     fn compose(&self) -> Shown {
-        let (login, problem) = lock(&self.login).clone();
-        let state = lock(&self.state).clone();
+        let (login, error) = lock(&self.login).clone();
+        let playback = lock(&self.playback).clone();
         let art = lock(&self.art).clone();
-        let track = state.track.clone().unwrap_or_default();
+        let library = if *lock(&self.pairing) {
+            LibraryState::Pairing
+        } else if self.library.connected() {
+            LibraryState::Ready
+        } else {
+            LibraryState::None
+        };
+        let item = playback.item.unwrap_or_default();
         Shown {
             login,
+            library,
             device: self.device.clone(),
-            username: state.username.clone(),
-            playing: state.playback == Playback::Playing,
-            loading: state.loading,
-            active: state.is_active(),
-            artists: track.artist_names(),
-            art: if art.0 == track.uri {
+            library_device: self.library.name().to_string(),
+            playing: playback.active
+                && matches!(playback.status, Status::Playing | Status::Buffering),
+            loading: *lock(&self.resuming)
+                || (playback.active && playback.status == Status::Buffering),
+            active: playback.active && !item.uri.is_empty(),
+            art: if art.0 == item.uri {
                 art.1
             } else {
                 String::new()
             },
-            uri: track.uri,
-            title: track.title,
-            album: track.album,
-            duration_ms: track.duration_ms,
-            volume: percent(state.volume),
-            shuffle: state.shuffle,
-            repeat: state.repeat.api_name(),
-            error: if problem.is_empty() {
-                state.error.unwrap_or_default()
-            } else {
-                problem
-            },
-            seeks: state.seek_sequence,
+            uri: item.uri,
+            title: item.title,
+            artists: item.artists,
+            album: item.album,
+            duration_ms: item.duration_ms,
+            volume: playback.volume,
+            shuffle: playback.shuffle,
+            repeat: playback.repeat.name(),
+            error,
+            seeks: playback.jumps,
         }
     }
 
     pub fn position_ms(&self) -> u32 {
-        lock(&self.state).position_now()
+        lock(&self.playback).position_ms()
     }
 
     /// The state with the position, for a client that just arrived.
@@ -231,132 +246,178 @@ impl Hub {
         value.to_string()
     }
 
-    pub fn command(&self, command: PlayerCommand) -> Result<()> {
+    pub async fn send(&self, body: Value) -> Result<Value> {
         self.touch();
-        if let Some(engine) = self.engine() {
-            return engine.command(command);
+        self.client.ask(body).await
+    }
+
+    pub async fn set_playing(&self, play: bool) -> Result<()> {
+        let command = if play { "play" } else { "pause" };
+        self.send(json!({ "command": command })).await.map(drop)
+    }
+
+    pub async fn toggle(&self) -> Result<()> {
+        let playing = self.compose().playing;
+        self.set_playing(!playing).await
+    }
+
+    pub async fn set_shuffle(&self, enabled: bool) -> Result<()> {
+        self.send(json!({"command": "set_shuffle", "enabled": enabled}))
+            .await
+            .map(drop)
+    }
+
+    pub async fn toggle_shuffle(&self) -> Result<()> {
+        let shuffle = lock(&self.playback).shuffle;
+        self.set_shuffle(!shuffle).await
+    }
+
+    pub async fn set_repeat(&self, mode: Repeat) -> Result<()> {
+        for command in repeat_commands(mode) {
+            self.send(command).await?;
         }
-        // Pause must work in a tunnel too.
-        if command == PlayerCommand::Toggle
-            && lock(&self.kept).as_ref().is_some_and(KeptPlayer::toggle)
-        {
-            let mut state = lock(&self.state);
-            state.position_ms = state.position_now();
-            state.playback = match state.playback {
-                Playback::Playing => Playback::Paused,
-                _ => Playback::Playing,
-            };
-            state.position_at = (state.playback == Playback::Playing).then(Instant::now);
-            drop(state);
-            self.publish();
-            return Ok(());
-        }
-        Err(anyhow!("Not connected to Spotify"))
+        Ok(())
     }
 
-    pub fn set_playing(&self, play: bool) -> Result<()> {
-        let playing = lock(&self.state).playback == Playback::Playing;
-        if playing == play {
-            return Ok(());
-        }
-        self.command(PlayerCommand::Toggle)
+    pub async fn next_repeat(&self) -> Result<()> {
+        let mode = lock(&self.playback).repeat.next();
+        self.set_repeat(mode).await
     }
 
-    pub fn next_repeat(&self) -> RepeatMode {
-        lock(&self.state).repeat.next()
-    }
-
-    pub fn shuffled(&self) -> bool {
-        lock(&self.state).shuffle
-    }
-
-    /// Whose liked songs, for the context they play as.
-    pub fn username(&self) -> Result<String> {
-        Ok(self.session()?.username())
-    }
-
-    pub async fn library(&self) -> Result<Vec<reads::PlaylistRow>> {
-        reads::library(&self.session()?).await
-    }
-
-    pub async fn playlist(&self, uri: &str, offset: u32, limit: u32) -> Result<reads::TrackPage> {
-        reads::playlist_tracks(&self.session()?, uri, offset, limit).await
-    }
-
-    pub async fn liked(&self, offset: u32, limit: u32) -> Result<reads::TrackPage> {
-        let session = self.session()?;
-        let user = session.username();
-        let known = lock(&self.liked)
-            .as_ref()
-            .filter(|(at, whose, _)| at.elapsed() < LIKED_FRESH && *whose == user)
-            .map(|(_, _, uris)| Arc::clone(uris));
-        let uris = match known {
-            Some(uris) => uris,
-            None => {
-                let uris = Arc::new(reads::liked(&session).await?);
-                *lock(&self.liked) = Some((Instant::now(), user, Arc::clone(&uris)));
-                uris
-            }
+    /// Plays a list, from one of its rows when Spotify takes that; `track` is
+    /// the song of that row.
+    pub async fn play(&self, list: &str, track: &str, row: Option<Row>) -> Result<()> {
+        self.touch();
+        let context = if list == "liked" {
+            self.library.liked_context().await?
+        } else {
+            list.to_string()
         };
-        let start = (offset as usize).min(uris.len());
-        let end = start.saturating_add(limit as usize).min(uris.len());
-        Ok(reads::TrackPage {
-            total: u32::try_from(uris.len()).unwrap_or(u32::MAX),
-            offset,
-            items: reads::track_rows(&session, &uris[start..end], offset).await?,
-        })
+        if let Some(row) = row {
+            match self.play_row(&context, &row).await {
+                Ok(()) => return Ok(()),
+                Err(error) => log::warn!("{error:#}; the song is played instead"),
+            }
+            // Better the song without its list than another song.
+            if reads::playable(track).is_some() {
+                return self
+                    .send(json!({"command": "play", "uri": track}))
+                    .await
+                    .map(drop);
+            }
+        }
+        self.send(json!({"command": "play", "uri": context}))
+            .await
+            .map(drop)
     }
 
+    async fn play_row(&self, context: &str, row: &Row) -> Result<()> {
+        let device = tokio::fs::read_to_string(self.install.data.join(".device_id"))
+            .await
+            .context("The player's device is not known")?;
+        let device = device.trim();
+        if device.is_empty() || !device.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
+            return Err(anyhow!("The player's device is not known"));
+        }
+        self.library.play_on(device, context, row).await
+    }
+
+    /// Announces the library for pairing, once at a time.
+    pub fn connect_library(&self) {
+        self.touch();
+        {
+            let mut pairing = lock(&self.pairing);
+            if *pairing {
+                return;
+            }
+            *pairing = true;
+        }
+        self.publish();
+        let Some(hub) = self.this.upgrade() else {
+            return;
+        };
+        tokio::spawn(async move {
+            if let Err(error) = hub.library.pair().await {
+                log::warn!("library: {error:#}");
+            }
+            *lock(&hub.pairing) = false;
+            hub.publish();
+        });
+    }
+
+    /// The library's state may have changed under the last answer.
+    pub fn refresh(&self) {
+        self.publish();
+    }
+
+    pub async fn forget_library(&self) {
+        self.library.forget().await;
+        self.publish();
+    }
+
+    /// What plays next. Soloist names only the first songs.
     pub async fn queue(&self, limit: usize) -> Result<Vec<reads::TrackRow>> {
-        let engine = self.online()?;
-        let uris: Vec<SpotifyUri> = engine
-            .next_tracks()
-            .iter()
-            .filter_map(|uri| reads::playable(uri))
+        let answer = self
+            .send(json!({"command": "get_queue", "limit": limit}))
+            .await?;
+        let items: Vec<Item> = answer["upcoming"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| Item::of(&entry["item"]))
             .take(limit)
             .collect();
-        reads::track_rows(engine.session(), &uris, 0).await
+        let bare: Vec<_> = items
+            .iter()
+            .filter(|item| item.title.is_empty())
+            .filter_map(|item| reads::playable(&item.uri))
+            .collect();
+        let described = if bare.is_empty() || !self.library.connected() {
+            Vec::new()
+        } else {
+            self.library.describe(&bare).await.unwrap_or_else(|error| {
+                log::info!("queue details: {error:#}");
+                Vec::new()
+            })
+        };
+        Ok(items
+            .into_iter()
+            .zip(0..)
+            .map(|(item, index)| queue_row(item, index, &described))
+            .collect())
     }
 
     /// Fetches the cover of the song that plays, once.
-    fn fetch_art(self: &Arc<Self>) {
-        let Some(track) = lock(&self.state).track.clone() else {
+    fn fetch_art(&self) {
+        let Some(item) = lock(&self.playback).item.clone() else {
             return;
         };
-        let Some(id) = track.art_url.as_deref().and_then(reads::image_id) else {
+        let Some(url) = item.art_url.filter(|url| url.starts_with(COVER_HOST)) else {
+            return;
+        };
+        let Some(id) = reads::image_id(&url) else {
             return;
         };
         {
             let mut art = lock(&self.art);
-            if art.0 == track.uri {
+            if art.0 == item.uri {
                 return;
             }
-            *art = (track.uri.clone(), String::new());
+            *art = (item.uri.clone(), String::new());
         }
-        let Ok(session) = self.session() else {
-            lock(&self.art).0.clear();
+        let path = self.paths.covers().join(format!("{}.jpg", id.to_base16()));
+        let Some(hub) = self.this.upgrade() else {
             return;
         };
-        let path = self.paths.covers().join(format!("{}.jpg", id.to_base16()));
-        let hub = Arc::clone(self);
         tokio::spawn(async move {
             if !path.exists() {
-                let saved = async {
-                    let bytes = session.spclient().get_image(&id).await?;
-                    paths::replace(&path, &bytes)?;
-                    anyhow::Ok(())
-                };
-                if let Err(error) = saved.await {
-                    log::info!("no cover for {}: {error:#}", track.uri);
-                    let mut art = lock(&hub.art);
-                    if art.0 == track.uri {
-                        art.0.clear();
-                    }
+                if let Err(error) = download(&url, &path).await {
+                    log::info!("no cover for {}: {error:#}", item.uri);
                     return;
                 }
                 paths::prune(&hub.paths.covers(), COVERS_KEPT);
             }
-            hub.show_art(&track.uri, path);
+            hub.show_art(&item.uri, path);
         });
     }
 
@@ -372,73 +433,137 @@ impl Hub {
     }
 }
 
-pub fn percent(volume: u16) -> u16 {
-    ((u32::from(volume) * 100 + 32_767) / 65_535) as u16
+async fn download(url: &str, path: &std::path::Path) -> Result<()> {
+    let request = Request::get(url).body(Default::default())?;
+    let bytes = HttpClient::new(None).request_body(request).await?;
+    paths::replace(path, &bytes)?;
+    Ok(())
 }
 
-pub fn from_percent(percent: u32) -> u16 {
-    (percent.min(100) * 65_535 / 100) as u16
+fn queue_row(item: Item, index: u32, described: &[reads::TrackRow]) -> reads::TrackRow {
+    if item.title.is_empty()
+        && let Some(row) = described.iter().find(|row| row.uri == item.uri)
+    {
+        return reads::TrackRow {
+            index,
+            ..row.clone()
+        };
+    }
+    reads::TrackRow {
+        uri: item.uri,
+        index,
+        title: if item.title.is_empty() {
+            "—".into()
+        } else {
+            item.title
+        },
+        artists: item.artists,
+        duration_ms: item.duration_ms,
+    }
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
+    use crate::soloist;
 
-    fn hub() -> Arc<Hub> {
-        let dir = std::env::temp_dir();
-        Hub::new(
-            "Watch".into(),
-            Paths {
-                state: dir.clone(),
-                cache: dir,
-            },
-        )
-        .0
-    }
-
-    #[test]
-    fn volume_percent_round_trips() {
-        for level in 0..=100 {
-            assert_eq!(percent(from_percent(level)), level as u16);
-        }
-        assert_eq!(from_percent(400), u16::MAX);
+    pub fn hub() -> Arc<Hub> {
+        // Tests share no files.
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("jukebox-hub-{}-{next}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let paths = Paths {
+            state: dir.clone(),
+            cache: dir.clone(),
+            soloist: dir.clone(),
+        };
+        let install = Install {
+            program: dir.join("none"),
+            data: dir.clone(),
+            cache: dir,
+        };
+        Hub::new("Watch".into(), paths, install, soloist::channel().0)
     }
 
     #[test]
     fn a_moving_position_is_no_news() {
         let hub = hub();
         let mut seen = hub.watch();
-        let mut state = LocalState {
-            playback: Playback::Playing,
-            ..LocalState::default()
-        };
-        hub.engine_event(EngineEvent::State(state.clone()));
+        hub.soloist_event(&soloist::tests::state("playing", 0));
         assert!(seen.has_changed().unwrap());
         seen.mark_unchanged();
-        state.position_ms = 5_000;
-        hub.engine_event(EngineEvent::State(state.clone()));
+        hub.soloist_event(&json!({"type": "position_sync",
+            "position": {"position_ms": 900, "timestamp_ms": 0, "speed": 1.0}}));
         assert!(!seen.has_changed().unwrap());
-        state.seek_sequence += 1;
-        hub.engine_event(EngineEvent::State(state));
+        hub.soloist_event(&json!({"type": "position_sync",
+            "position": {"position_ms": 90_000, "timestamp_ms": 0, "speed": 1.0}}));
         assert!(seen.has_changed().unwrap());
     }
 
     #[test]
-    fn waiting_for_the_network_is_not_audible() {
+    fn a_sign_out_leaves_nothing_playing() {
         let hub = hub();
-        let mut state = LocalState {
-            playback: Playback::Playing,
-            ..LocalState::default()
-        };
-        hub.engine_event(EngineEvent::State(state.clone()));
-        assert!(hub.audible());
-        state.loading = true;
-        hub.engine_event(EngineEvent::State(state));
-        assert!(!hub.audible());
+        hub.soloist_event(&json!({"type": "auth_state", "logged_in": true, "is_active": true}));
+        hub.soloist_event(&soloist::tests::state("playing", 0));
+        assert!(hub.busy());
+        hub.soloist_event(&json!({"type": "auth_state", "logged_in": false, "is_active": false}));
+        let shown = hub.watch().borrow().clone();
+        assert!(!hub.busy() && !shown.active);
+        assert_eq!(shown.login, Login::Pairing);
     }
 
     #[test]
-    fn commands_without_a_session_are_refused() {
-        assert!(hub().command(PlayerCommand::Next).is_err());
+    fn a_stored_sign_in_that_does_not_come_back_is_offline() {
+        let hub = hub();
+        let gone = json!({"type": "auth_state", "logged_in": false, "is_active": false});
+        let back = json!({"type": "auth_state", "logged_in": true, "is_active": false});
+        hub.soloist_event(&gone);
+        assert_eq!(hub.watch().borrow().login, Login::Pairing);
+        hub.soloist_event(&back);
+        hub.set_login(Login::Connecting, "");
+        hub.soloist_event(&gone);
+        assert_eq!(hub.watch().borrow().login, Login::Offline);
+        hub.soloist_event(&back);
+        hub.soloist_event(&gone);
+        assert_eq!(hub.watch().borrow().login, Login::Pairing);
+    }
+
+    #[test]
+    fn a_song_being_brought_back_keeps_the_watch_busy() {
+        let hub = hub();
+        hub.set_resuming(true);
+        hub.stopped(Login::Connecting, "");
+        assert!(hub.busy() && hub.watch().borrow().loading);
+        hub.set_resuming(false);
+        assert!(!hub.busy());
+    }
+
+    #[test]
+    fn another_devices_music_is_not_this_ones() {
+        let hub = hub();
+        hub.soloist_event(&soloist::tests::state("playing", 0));
+        hub.soloist_event(&json!({"type": "device_changed", "is_active": false}));
+        assert!(!hub.watch().borrow().playing);
+    }
+
+    #[tokio::test]
+    async fn commands_without_a_player_are_refused() {
+        assert!(hub().toggle().await.is_err());
+    }
+
+    #[test]
+    fn bare_queue_rows_take_the_librarys_details() {
+        let item = Item {
+            uri: "spotify:track:a".into(),
+            ..Item::default()
+        };
+        let known = reads::TrackRow {
+            uri: "spotify:track:a".into(),
+            title: "Known".into(),
+            ..Default::default()
+        };
+        assert_eq!(queue_row(item.clone(), 4, &[known]).title, "Known");
+        assert_eq!(queue_row(item, 4, &[]).title, "—");
     }
 }

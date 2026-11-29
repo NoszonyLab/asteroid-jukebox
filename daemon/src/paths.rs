@@ -3,7 +3,7 @@
 use std::{
     fs, io,
     io::Write as _,
-    os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _},
+    os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _},
     path::{Path, PathBuf},
 };
 
@@ -13,6 +13,8 @@ use librespot_core::authentication::Credentials;
 pub struct Paths {
     pub state: PathBuf,
     pub cache: PathBuf,
+    /// Soloist's own directory, where its API key is.
+    pub soloist: PathBuf,
 }
 
 impl Paths {
@@ -28,12 +30,14 @@ impl Paths {
         let paths = Self {
             state: base("XDG_STATE_HOME", ".local/state")?.join("jukebox"),
             cache: base("XDG_CACHE_HOME", ".cache")?.join("jukebox"),
+            soloist: base("XDG_DATA_HOME", ".local/share")?.join("soloist"),
         };
-        for dir in [&paths.state, &paths.cache, &paths.covers()] {
+        for dir in [&paths.state, &paths.cache, &paths.covers(), &paths.soloist] {
             fs::DirBuilder::new()
                 .recursive(true)
                 .mode(0o700)
                 .create(dir)?;
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
         }
         Ok(paths)
     }
@@ -42,12 +46,36 @@ impl Paths {
         self.cache.join("covers")
     }
 
-    pub fn audio(&self) -> PathBuf {
-        self.cache.join("audio")
-    }
-
     fn credentials_file(&self) -> PathBuf {
         self.state.join("credentials.json")
+    }
+
+    fn signed_in_file(&self) -> PathBuf {
+        self.state.join("signed-in")
+    }
+
+    /// Whether Soloist had a sign-in when it last ran.
+    pub fn signed_in(&self) -> bool {
+        self.signed_in_file().exists()
+    }
+
+    pub fn set_signed_in(&self, signed_in: bool) {
+        if signed_in == self.signed_in() {
+            return;
+        }
+        let file = self.signed_in_file();
+        let done = if signed_in {
+            replace(&file, b"")
+        } else {
+            fs::remove_file(&file)
+        };
+        if let Err(error) = done {
+            log::warn!("{}: {error}", file.display());
+        }
+    }
+
+    pub fn has_credentials(&self) -> bool {
+        self.credentials_file().exists()
     }
 
     pub fn load_credentials(&self) -> Option<Credentials> {
@@ -108,7 +136,6 @@ pub fn prune(dir: &Path, keep: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt as _;
 
     #[test]
     fn credentials_are_private_and_survive_a_round_trip() {
@@ -117,6 +144,7 @@ mod tests {
         let paths = Paths {
             state: dir.clone(),
             cache: dir.clone(),
+            soloist: dir.clone(),
         };
         let credentials = Credentials::with_password("name", "secret");
         paths.save_credentials(&credentials).unwrap();
