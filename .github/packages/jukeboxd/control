@@ -1,0 +1,10 @@
+Package: jukeboxd
+Version: @VERSION@
+Description: Spotify Connect player daemon for AsteroidOS
+Section: base
+Priority: optional
+Maintainer: NoszonyLab <https://github.com/NoszonyLab>
+License: GPL-3.0-or-later & MIT
+Architecture: armv7vehf-neon
+Homepage: https://github.com/NoszonyLab/asteroid-jukebox
+Depends: ca-certificates, libatomic, libc6 (>= 2.42), libgcc1, libpulse

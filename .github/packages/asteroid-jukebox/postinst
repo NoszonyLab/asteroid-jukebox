@@ -1,0 +1,5 @@
+#!/bin/sh
+set -e
+if [ -z "$D" ] && [ -x /sbin/ldconfig ]; then
+	/sbin/ldconfig
+fi
