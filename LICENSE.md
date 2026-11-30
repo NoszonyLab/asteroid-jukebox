@@ -18,6 +18,6 @@ SPDX-License-Identifier: `GPL-3.0-or-later`
 ## Not in this repository
 
 - Spotify Soloist belongs to Spotify and is not covered by the GPL. `tools/install-soloist.sh` downloads it from Spotify; it runs as a separate program and must not be redistributed with the packages.
-- The daemon is built with [librespot](https://github.com/librespot-org/librespot) (MIT) and other Rust crates, listed in `daemon/Cargo.lock`, each under its own license. They are fetched at build time.
+- The daemon is built with [librespot](https://github.com/librespot-org/librespot) (MIT) and other Rust crates, listed in `daemon/Cargo.lock`, each under its own license. They are fetched at build time. The license texts are in the package, in `/usr/share/licenses/jukeboxd`; that of [governor](https://github.com/boinkor-net/governor), Copyright (c) 2023 Andreas Fuchs, MIT License, which the crate lacks, is in [`third_party/governor/LICENSE.governor`](third_party/governor/LICENSE.governor).
 
 Spotify is a trademark of Spotify AB. This project is not affiliated with, endorsed by or supported by Spotify.

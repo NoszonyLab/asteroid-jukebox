@@ -21,7 +21,7 @@ jobs:
           persist-credentials: false
 
       - name: Install the SDK
-        uses: NoszonyLab/asteroid-charge-control/.github/actions/sdk@7886ce7695a8bd8f9fafbf0b80db88027aebd2bb
+        uses: NoszonyLab/asteroid-charge-control/.github/actions/sdk@97b931247fe27fb113d7a08b7328d358b4a4c05b
 
       - name: Build
         run: .github/package.sh "$RUNNER_TEMP/ipk"

@@ -1,0 +1,64 @@
+# Licenses of the crates in jukeboxd; another one stops the build
+accepted = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "MPL-2.0", "Unicode-3.0", "Zlib"]
+targets = ["armv7-unknown-linux-gnueabihf"]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+
+[jukeboxd]
+accepted = ["GPL-3.0-or-later"]
+
+[webpki-roots]
+accepted = ["CDLA-Permissive-2.0"]
+
+# In their repository the license is above the crates
+[librespot-core.clarify]
+license = "MIT"
+[[librespot-core.clarify.files]]
+path = "../LICENSE"
+checksum = "b6e979ad38c429c5811e9eb6930040a984619786f55ebc60660db05df5325ed6"
+
+[librespot-discovery.clarify]
+license = "MIT"
+[[librespot-discovery.clarify.files]]
+path = "../LICENSE"
+checksum = "b6e979ad38c429c5811e9eb6930040a984619786f55ebc60660db05df5325ed6"
+
+[librespot-metadata.clarify]
+license = "MIT"
+[[librespot-metadata.clarify.files]]
+path = "../LICENSE"
+checksum = "b6e979ad38c429c5811e9eb6930040a984619786f55ebc60660db05df5325ed6"
+
+[librespot-oauth.clarify]
+license = "MIT"
+[[librespot-oauth.clarify.files]]
+path = "../LICENSE"
+checksum = "b6e979ad38c429c5811e9eb6930040a984619786f55ebc60660db05df5325ed6"
+
+[librespot-protocol.clarify]
+license = "MIT"
+[[librespot-protocol.clarify.files]]
+path = "../LICENSE"
+checksum = "b6e979ad38c429c5811e9eb6930040a984619786f55ebc60660db05df5325ed6"
+
+# Not in the crate: it is in third_party/governor
+[governor.clarify]
+license = "MIT"
+[[governor.clarify.files]]
+path = "Cargo.toml"
+checksum = "4028d393c87836ae7248d200184d66a6a1a60ef75b318cc3f17d7e60012a40c4"
+start = 'license = "MIT"'
+end = '"MIT"'
+
+# Both of its licenses are in one file
+[chrono.clarify]
+license = "MIT"
+[[chrono.clarify.files]]
+path = "LICENSE.txt"
+checksum = "946c9835d8034d24404f8cfec5f4654cee5dad17e944afc3d06d742cf2882831"
+
+[libm.clarify]
+license = "MIT"
+[[libm.clarify.files]]
+path = "LICENSE.txt"
+checksum = "3823dda7cf046602f4b4e77ec8e227863dc4736037cc85bb33d9f19febe16bb7"

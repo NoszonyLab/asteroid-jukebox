@@ -12,6 +12,7 @@ files=layer/recipes-jukebox/jukeboxd/files
 version=$(sdk_version layer/recipes-jukebox/jukeboxd/jukeboxd_git.bb)
 
 sdk_cmake app "$sdk_work/app" "$sdk_work/root-app"
+sdk_text "$sdk_work/root-app" asteroid-jukebox COPYING
 sdk_ipk .github/packages/asteroid-jukebox "$sdk_work/root-app" "$version" "$out"
 
 root=$sdk_work/root-daemon
@@ -24,4 +25,6 @@ install -Dm 755 -t "$root/usr/libexec" $files/jukebox-rules
 install -Dm 644 -t "$root/usr/share/dbus-1/services" $files/org.asteroidos.Jukebox.service
 install -Dm 644 -t "$root/usr/share/dbus-1/system-services" $files/org.asteroidos.JukeboxPower.service
 install -Dm 644 -t "$root/usr/share/dbus-1/system.d" $files/org.asteroidos.JukeboxPower.conf
+sdk_licenses "$root" jukeboxd daemon/Cargo.toml
+sdk_text "$root" jukeboxd COPYING third_party/spotifast/LICENSE third_party/governor/LICENSE.governor
 sdk_ipk .github/packages/jukeboxd "$root" "$version" "$out"
