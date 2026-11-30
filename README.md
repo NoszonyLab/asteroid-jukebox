@@ -64,6 +64,13 @@ The recipes build the last commit on `main`. The packages are in `tmp/deploy/ipk
 
 To run the tests of the daemon, use `cargo test` in `daemon/`.
 
+## Credits
+
+- [librespot](https://github.com/librespot-org/librespot), which reads the library and starts lists from a
+  chosen song.
+- [Spotifast](https://github.com/crmne/spotifast), whose fork of librespot is used and whose code the library
+  reads come from.
+
 ## License
 
 GPL-3.0-or-later, see [`LICENSE.md`](LICENSE.md). Not affiliated with Spotify.
