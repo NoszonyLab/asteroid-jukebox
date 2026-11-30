@@ -21,6 +21,10 @@ use crate::{
     soloist::{Client, Install, Item, Playback, Repeat, Status, repeat_commands},
 };
 
+/// How long the watch may be announced for a sign-in.
+pub const SIGN_IN_LIMIT: Duration = Duration::from_secs(300);
+/// The app says this often, at least, that its sign-in page is still shown.
+const SIGN_IN_KEPT: Duration = Duration::from_secs(15);
 const COVERS_KEPT: usize = 100;
 const COVER_HOST: &str = "https://i.scdn.co/image/";
 
@@ -29,8 +33,12 @@ const COVER_HOST: &str = "https://i.scdn.co/image/";
 pub enum Login {
     /// Soloist is not on the watch.
     Setup,
-    /// Nobody is signed in: the watch waits to be chosen in a Spotify app.
+    /// Nobody is signed in.
+    SignedOut,
+    /// The watch is announced, and waits to be chosen in a Spotify app.
     Pairing,
+    /// Soloist cannot be kept out of the local network, so it does not run.
+    Unprotected,
     #[default]
     Connecting,
     Online,
@@ -38,6 +46,21 @@ pub enum Login {
     Offline,
     /// This build of Soloist is too old to play.
     Expired,
+}
+
+/// A sign-in the user asked for, on the clock that counts sleep.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SignIn {
+    since: Duration,
+    kept: Duration,
+}
+
+impl SignIn {
+    fn left(&self, now: Duration) -> Duration {
+        let whole = SIGN_IN_LIMIT.saturating_sub(now.saturating_sub(self.since));
+        let kept = SIGN_IN_KEPT.saturating_sub(now.saturating_sub(self.kept));
+        if kept.is_zero() { kept } else { whole }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -82,6 +105,9 @@ pub struct Hub {
     login: Mutex<(Login, String)>,
     /// Since when the library is announced, on the clock that counts sleep.
     pairing: Mutex<Option<Duration>>,
+    sign_in: watch::Sender<Option<SignIn>>,
+    /// Why the last one failed.
+    sign_in_error: Mutex<String>,
     /// A song is being brought back after the player was started again.
     resuming: Mutex<bool>,
     playback: Mutex<Playback>,
@@ -106,6 +132,8 @@ impl Hub {
             client,
             login: Mutex::default(),
             pairing: Mutex::default(),
+            sign_in: watch::Sender::default(),
+            sign_in_error: Mutex::default(),
             resuming: Mutex::default(),
             playback: Mutex::default(),
             art: Mutex::default(),
@@ -127,7 +155,7 @@ impl Hub {
     pub fn idle_for(&self) -> Duration {
         let pairing = lock(&self.pairing)
             .is_some_and(|since| clock::now().saturating_sub(since) < PAIR_LIMIT);
-        if self.status() == Status::Playing || pairing {
+        if self.status() == Status::Playing || pairing || self.signing_in() {
             self.touch();
         }
         clock::now().saturating_sub(*lock(&self.touched))
@@ -177,7 +205,7 @@ impl Hub {
                     Login::Offline
                 } else {
                     self.paths.set_signed_in(false);
-                    Login::Pairing
+                    Login::SignedOut
                 }
             };
             if let Some(active) = event["is_active"].as_bool() {
@@ -188,6 +216,96 @@ impl Hub {
             self.publish();
             self.fetch_art();
         }
+    }
+
+    /// Asks for the watch to be announced, until somebody chooses it.
+    pub fn start_sign_in(&self) {
+        self.touch();
+        // Without a player there is nothing to announce.
+        if matches!(
+            lock(&self.login).0,
+            Login::Setup | Login::Expired | Login::Unprotected
+        ) {
+            return;
+        }
+        lock(&self.sign_in_error).clear();
+        let now = clock::now();
+        self.sign_in.send_if_modified(|sign_in| {
+            let new = sign_in.is_none();
+            if new {
+                *sign_in = Some(SignIn {
+                    since: now,
+                    kept: now,
+                });
+            }
+            new
+        });
+        self.publish();
+    }
+
+    /// The page with the announcement is still shown. Starts none.
+    pub fn keep_sign_in(&self) {
+        self.touch();
+        self.sign_in.send_if_modified(|sign_in| {
+            if let Some(sign_in) = sign_in
+                && !sign_in.left(clock::now()).is_zero()
+            {
+                sign_in.kept = clock::now();
+            }
+            false
+        });
+    }
+
+    pub fn end_sign_in(&self) {
+        self.sign_in
+            .send_if_modified(|sign_in| sign_in.take().is_some());
+        self.publish();
+    }
+
+    pub fn signing_in(&self) -> bool {
+        self.sign_in.borrow().is_some()
+    }
+
+    /// It was asked for, and not taken back since.
+    pub fn may_sign_in(&self) -> bool {
+        !self.sign_in_left().is_zero()
+    }
+
+    pub fn sign_in_failed(&self, error: String) {
+        log::warn!("sign-in: {error}");
+        *lock(&self.sign_in_error) = error;
+    }
+
+    fn sign_in_left(&self) -> Duration {
+        self.sign_in
+            .borrow()
+            .map_or(Duration::ZERO, |sign_in| sign_in.left(clock::now()))
+    }
+
+    /// Ends when a sign-in was asked for.
+    pub async fn sign_in_wanted(&self) {
+        let mut sign_in = self.sign_in.subscribe();
+        // Fails only without a sender, which is here.
+        let _ = sign_in.wait_for(Option::is_some).await;
+    }
+
+    /// Ends when the sign-in is cancelled, or its time is over.
+    pub async fn sign_in_over(&self) {
+        let mut sign_in = self.sign_in.subscribe();
+        let mut ticks = clock::ticks(Duration::from_secs(1));
+        loop {
+            if self.sign_in_left().is_zero() {
+                return;
+            }
+            tokio::select! {
+                _ = sign_in.wait_for(Option::is_none) => return,
+                tick = ticks.recv() => if tick.is_none() { return },
+            }
+        }
+    }
+
+    pub fn signed_in(&self) {
+        self.paths.set_signed_in(true);
     }
 
     fn publish(&self) {
@@ -201,7 +319,10 @@ impl Hub {
     }
 
     fn compose(&self) -> Shown {
-        let (login, error) = lock(&self.login).clone();
+        let (login, mut error) = lock(&self.login).clone();
+        if login == Login::SignedOut && error.is_empty() {
+            error.clone_from(&lock(&self.sign_in_error));
+        }
         let playback = lock(&self.playback).clone();
         let art = lock(&self.art).clone();
         let library = if lock(&self.pairing).is_some() {
@@ -248,6 +369,7 @@ impl Hub {
     pub fn state_json(&self) -> String {
         let mut value = serde_json::to_value(self.compose()).unwrap_or_default();
         value["position_ms"] = self.position_ms().into();
+        value["sign_in_s"] = self.sign_in_left().as_secs().into();
         value.to_string()
     }
 
@@ -485,10 +607,20 @@ pub mod tests {
         };
         let install = Install {
             program: dir.join("none"),
+            guard: dir.join("none"),
             data: dir.clone(),
             cache: dir,
         };
         Hub::new("Watch".into(), paths, install, soloist::channel().0)
+    }
+
+    pub fn hub_of(install: Install, client: Client) -> Arc<Hub> {
+        let paths = Paths {
+            state: install.data.clone(),
+            cache: install.data.clone(),
+            soloist: install.data.clone(),
+        };
+        Hub::new("Watch".into(), paths, install, client)
     }
 
     #[test]
@@ -515,7 +647,7 @@ pub mod tests {
         hub.soloist_event(&json!({"type": "auth_state", "logged_in": false, "is_active": false}));
         let shown = hub.watch().borrow().clone();
         assert!(!hub.busy() && !shown.active);
-        assert_eq!(shown.login, Login::Pairing);
+        assert_eq!(shown.login, Login::SignedOut);
     }
 
     #[test]
@@ -524,14 +656,44 @@ pub mod tests {
         let gone = json!({"type": "auth_state", "logged_in": false, "is_active": false});
         let back = json!({"type": "auth_state", "logged_in": true, "is_active": false});
         hub.soloist_event(&gone);
-        assert_eq!(hub.watch().borrow().login, Login::Pairing);
+        assert_eq!(hub.watch().borrow().login, Login::SignedOut);
         hub.soloist_event(&back);
         hub.set_login(Login::Connecting, "");
         hub.soloist_event(&gone);
         assert_eq!(hub.watch().borrow().login, Login::Offline);
         hub.soloist_event(&back);
         hub.soloist_event(&gone);
-        assert_eq!(hub.watch().borrow().login, Login::Pairing);
+        assert_eq!(hub.watch().borrow().login, Login::SignedOut);
+    }
+
+    #[test]
+    fn a_sign_in_ends_with_its_page_or_its_time() {
+        let second = Duration::from_secs(1);
+        let started = Duration::from_secs(1000);
+        let mut sign_in = SignIn {
+            since: started,
+            kept: started,
+        };
+        assert_eq!(sign_in.left(started + second), SIGN_IN_LIMIT - second);
+        assert!(sign_in.left(started + SIGN_IN_KEPT).is_zero());
+        sign_in.kept = started + SIGN_IN_LIMIT - second;
+        assert_eq!(sign_in.left(sign_in.kept), second);
+        assert!(sign_in.left(started + SIGN_IN_LIMIT).is_zero());
+    }
+
+    #[tokio::test]
+    async fn only_the_user_starts_a_sign_in() {
+        let hub = hub();
+        hub.soloist_event(&json!({"type": "auth_state", "logged_in": false}));
+        hub.keep_sign_in();
+        assert!(!hub.signing_in());
+        hub.start_sign_in();
+        hub.sign_in_wanted().await;
+        hub.end_sign_in();
+        hub.sign_in_over().await;
+        hub.set_login(Login::Setup, "");
+        hub.start_sign_in();
+        assert!(!hub.signing_in());
     }
 
     #[test]

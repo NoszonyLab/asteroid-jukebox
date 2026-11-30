@@ -16,9 +16,11 @@ sdk_ipk .github/packages/asteroid-jukebox "$sdk_work/root-app" "$version" "$out"
 
 root=$sdk_work/root-daemon
 sdk_cargo --manifest-path daemon/Cargo.toml --target-dir "$sdk_work/cargo"
-install -Dm 755 -t "$root/usr/bin" "$sdk_work"/cargo/armv7-unknown-linux-gnueabihf/release/{jukeboxd,jukebox-powerd}
+install -Dm 755 -t "$root/usr/bin" "$sdk_work"/cargo/armv7-unknown-linux-gnueabihf/release/{jukeboxd,jukebox-powerd,jukebox-guard}
 install -Dm 644 -t "$root/usr/lib/systemd/user" $files/jukeboxd.service
-install -Dm 644 -t "$root/usr/lib/systemd/system" $files/jukebox-powerd.service
+install -Dm 644 -t "$root/usr/lib/systemd/system" $files/jukebox-powerd.service $files/jukebox-rules.service
+install -Dm 644 -t "$root/usr/share/jukebox" $files/jukebox.rules
+install -Dm 755 -t "$root/usr/libexec" $files/jukebox-rules
 install -Dm 644 -t "$root/usr/share/dbus-1/services" $files/org.asteroidos.Jukebox.service
 install -Dm 644 -t "$root/usr/share/dbus-1/system-services" $files/org.asteroidos.JukeboxPower.service
 install -Dm 644 -t "$root/usr/share/dbus-1/system.d" $files/org.asteroidos.JukeboxPower.conf

@@ -1,6 +1,7 @@
 //! `jukeboxd`: plays Spotify on the watch, for the Jukebox app.
 
 mod clock;
+mod guard_exit;
 mod hub;
 mod library;
 mod paths;
@@ -21,6 +22,7 @@ use crate::{hub::Hub, paths::Paths, soloist::Install};
 const IDLE_LIMIT: Duration = Duration::from_secs(180);
 const IDLE_CHECK: Duration = Duration::from_secs(30);
 const SOLOIST: &str = "/opt/soloist/soloist";
+const GUARD: &str = "/usr/bin/jukebox-guard";
 
 #[tokio::main(worker_threads = 2)]
 async fn main() -> Result<()> {
@@ -29,7 +31,8 @@ async fn main() -> Result<()> {
     let device = variable("JUKEBOX_NAME").unwrap_or_else(|| "AsteroidOS".into());
     let paths = Paths::from_env().context("no place for files")?;
     let install = Install {
-        program: PathBuf::from(variable("JUKEBOX_SOLOIST").unwrap_or_else(|| SOLOIST.into())),
+        program: PathBuf::from(SOLOIST),
+        guard: PathBuf::from(GUARD),
         data: paths.soloist.clone(),
         cache: paths.cache.join("soloist"),
     };

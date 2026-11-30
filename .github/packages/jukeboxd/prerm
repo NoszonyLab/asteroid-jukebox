@@ -1,0 +1,18 @@
+#!/bin/sh
+if [ -z "$D" ] && [ "$1" != upgrade ]; then
+	# Before the rules go; nothing starts Soloist again meanwhile.
+	chmod 0 /usr/bin/jukebox-guard || true
+	for signal in TERM KILL; do
+		for process in /proc/[0-9]*; do
+			case $(readlink "$process/exe") in
+			/usr/bin/jukeboxd*|/opt/soloist/soloist*) kill -$signal "${process#/proc/}" 2>/dev/null || true ;;
+			esac
+		done
+		[ $signal = KILL ] || sleep 2
+	done
+	systemctl disable jukebox-rules.service || true
+	systemctl stop jukebox-rules.service || true
+	while iptables -w 10 -D OUTPUT -j JUKEBOX 2>/dev/null; do :; done
+	iptables -w 10 -F JUKEBOX 2>/dev/null && iptables -w 10 -X JUKEBOX
+	true
+fi

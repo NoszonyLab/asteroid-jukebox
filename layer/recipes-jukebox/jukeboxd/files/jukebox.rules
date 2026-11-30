@@ -1,0 +1,17 @@
+# What leaves from Soloist, which runs in the group soloist, see jukebox-guard.
+*filter
+:JUKEBOX - [0:0]
+# An answer with a SYN cookie belongs to no socket, so to no group either.
+-A JUKEBOX ! -o lo -p tcp -m tcp --tcp-flags SYN,ACK SYN,ACK -m owner ! --socket-exists -j DROP
+-A JUKEBOX -m owner ! --gid-owner soloist -j RETURN
+# How jukebox-guard finds out that these rules are there.
+-A JUKEBOX -d 127.83.80.79/32 -o lo -p udp -j DROP
+-A JUKEBOX -s 127.83.80.79/32 -o lo -p tcp -m tcp --tcp-flags SYN,ACK SYN,ACK -j DROP
+-A JUKEBOX -o lo -j RETURN
+# A connection from outside is never answered.
+-A JUKEBOX -p tcp -m tcp --tcp-flags SYN,ACK SYN,ACK -j DROP
+-A JUKEBOX -d 224.0.0.0/4 -j DROP
+-A JUKEBOX -d 255.255.255.255/32 -j DROP
+-A JUKEBOX -p udp -m udp --sport 32768:65535 --dport 53 -j RETURN
+-A JUKEBOX ! -p tcp -j DROP
+COMMIT

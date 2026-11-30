@@ -34,7 +34,7 @@ Application {
     onLoginChanged: {
         if (login === "online")
             seenOnline = true
-        else if (login === "pairing")
+        else if (login === "pairing" || login === "signedout" || login === "unprotected")
             seenOnline = false
     }
 

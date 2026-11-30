@@ -1,0 +1,5 @@
+#!/bin/sh
+set -e
+if [ -z "$D" ]; then
+	grep -q '^soloist:' /etc/group || groupadd --system soloist 2>/dev/null || addgroup -S soloist
+fi

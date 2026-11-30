@@ -54,9 +54,33 @@ impl Jukebox {
         rows(answer)
     }
 
+    /// Announces the watch until somebody chooses it in a Spotify app. The music
+    /// stops for that.
+    fn sign_in(&self) {
+        self.0.start_sign_in();
+    }
+
+    /// The sign-in ends soon after this is no longer called.
+    fn keep_sign_in(&self) {
+        self.0.keep_sign_in();
+    }
+
+    fn cancel_sign_in(&self) {
+        self.0.end_sign_in();
+    }
+
     /// Announces the library for pairing in a Spotify app.
     fn connect_library(&self) {
         self.0.connect_library();
+    }
+
+    fn keep_library(&self) {
+        self.0.touch();
+        self.0.library.keep_announced();
+    }
+
+    fn cancel_library(&self) {
+        self.0.library.cancel();
     }
 
     async fn forget_library(&self) {
@@ -426,7 +450,9 @@ fn describe(login: Login) -> &'static str {
     match login {
         Login::Setup => "Soloist is not installed",
         Login::Expired => "Soloist has expired",
-        Login::Pairing => "waiting to be chosen in a Spotify app",
+        Login::SignedOut => "signed out",
+        Login::Pairing => "announced, waiting to be chosen in a Spotify app",
+        Login::Unprotected => "cannot be kept out of the local network",
         Login::Connecting => "connecting",
         Login::Online => "online",
         Login::Offline => "offline",

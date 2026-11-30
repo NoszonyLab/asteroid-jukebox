@@ -16,13 +16,15 @@ use librespot_core::{
 use librespot_discovery::Discovery;
 use serde_json::{Value, json};
 use sha1::{Digest as _, Sha1};
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 
 use crate::{clock, paths::Paths, reads};
 
 /// A session keeps the radio busy, so an unused one is closed.
 const UNUSED_LIMIT: Duration = Duration::from_secs(120);
 pub const PAIR_LIMIT: Duration = Duration::from_secs(300);
+/// The app says this often, at least, that it is still there.
+const PAIR_KEPT: Duration = Duration::from_secs(15);
 const CONNECT_LIMIT: Duration = Duration::from_secs(20);
 const QUIT_LIMIT: Duration = Duration::from_secs(3);
 const LIKED_FRESH: Duration = Duration::from_secs(300);
@@ -40,6 +42,10 @@ pub struct Library {
     name: String,
     open: tokio::sync::Mutex<Option<Open>>,
     liked: Mutex<Liked>,
+    /// On the clock that counts sleep.
+    kept: Mutex<Duration>,
+    /// Ends the announcement.
+    cancelled: Notify,
     /// Set when the daemon leaves.
     quit: watch::Sender<bool>,
     /// Held while the library is announced.
@@ -53,6 +59,8 @@ impl Library {
             name: format!("{device} Library"),
             open: tokio::sync::Mutex::default(),
             liked: Mutex::default(),
+            kept: Mutex::default(),
+            cancelled: Notify::new(),
             quit: watch::Sender::default(),
             announced: tokio::sync::Mutex::default(),
         }
@@ -78,23 +86,54 @@ impl Library {
     pub async fn pair(&self) -> Result<()> {
         let _announced = self.announced.lock().await;
         let mut quit = self.quit.subscribe();
+        let cancelled = self.cancelled.notified();
+        tokio::pin!(cancelled);
+        // From here on a cancel counts.
+        cancelled.as_mut().enable();
+        let started = clock::now();
+        self.keep_announced();
+        let mut ticks = clock::ticks(Duration::from_secs(1));
         let mut discovery =
             Discovery::builder(device_id(&self.name), SessionConfig::default().client_id)
                 .name(self.name.clone())
                 .device_type(DeviceType::Smartwatch)
                 .launch()
                 .context("The library cannot be announced")?;
+        // The clock that counts sleep: the announcement must not outlast one.
+        let over = async {
+            while ticks.recv().await.is_some() {
+                let now = clock::now();
+                if now.saturating_sub(started) >= PAIR_LIMIT
+                    || now.saturating_sub(self.kept()) >= PAIR_KEPT
+                {
+                    break;
+                }
+            }
+        };
         let found = tokio::select! {
-            found = tokio::time::timeout(PAIR_LIMIT, discovery.next()) => found,
-            _ = quit.wait_for(|quit| *quit) => Ok(None),
+            found = discovery.next() => found,
+            () = over => None,
+            () = cancelled => None,
+            _ = quit.wait_for(|quit| *quit) => None,
         };
         // Dropped without this, the announcer panics as the runtime ends.
         discovery.shutdown().await;
-        let credentials = found
-            .context("Nobody chose the library")?
-            .context("The announcement ended")?;
+        let credentials = found.context("Nobody chose the library")?;
         self.paths.save_credentials(&credentials)?;
         self.session().await.map(drop)
+    }
+
+    fn kept(&self) -> Duration {
+        *self.kept.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The announcement ends soon after this is no longer called.
+    pub fn keep_announced(&self) {
+        *self.kept.lock().unwrap_or_else(PoisonError::into_inner) = clock::now();
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.notify_waiters();
     }
 
     pub async fn forget(&self) {

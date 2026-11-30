@@ -12,7 +12,12 @@ Item {
     property string problem: ""
     property bool awake: Qt.application.active
 
-    onAwakeChanged: if (awake) refresh()
+    onAwakeChanged: {
+        if (awake)
+            refresh()
+        else if (player.library === "pairing")
+            cancelLibrary()
+    }
 
     function refresh() {
         call("GetState", [], apply)
@@ -51,6 +56,10 @@ Item {
     function previous() { call("Previous", []) }
     function toggleShuffle() { call("ToggleShuffle", []) }
     function nextRepeat() { call("NextRepeat", []) }
+    function signIn() { call("SignIn", [], refresh) }
+    function keepSignIn() { call("KeepSignIn", []) }
+    function cancelSignIn() { call("CancelSignIn", [], refresh) }
+    function cancelLibrary() { call("CancelLibrary", [], refresh) }
     function connectLibrary() { call("ConnectLibrary", [], refresh) }
     function forgetLibrary() { call("ForgetLibrary", [], refresh) }
 
@@ -100,6 +109,13 @@ Item {
         repeat: true
         running: service.awake && player.playing === true && player.loading !== true
         onTriggered: service.position = Math.min(service.position + 1000, player.duration_ms)
+    }
+
+    Timer {
+        interval: 5000
+        repeat: true
+        running: service.awake && player.library === "pairing"
+        onTriggered: service.call("KeepLibrary", [])
     }
 
     Component.onCompleted: refresh()

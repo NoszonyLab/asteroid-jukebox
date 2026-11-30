@@ -1,0 +1,8 @@
+#!/bin/sh
+# Loads the rules, and puts the jump to them first.
+set -e
+/usr/sbin/iptables-restore -w 10 --noflush /usr/share/jukebox/jukebox.rules
+jump='OUTPUT -j JUKEBOX'
+[ "$(/usr/sbin/iptables -w 10 -S OUTPUT 1)" = "-A $jump" ] && exit 0
+while /usr/sbin/iptables -w 10 -D $jump 2>/dev/null; do :; done
+/usr/sbin/iptables -w 10 -I $jump

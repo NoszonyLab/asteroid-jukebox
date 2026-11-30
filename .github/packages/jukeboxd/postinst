@@ -1,0 +1,20 @@
+#!/bin/sh
+set -e
+if [ -z "$D" ]; then
+	# Without the group the guard starts nothing.
+	chgrp soloist /usr/bin/jukebox-guard
+	chmod 2755 /usr/bin/jukebox-guard
+	systemctl daemon-reload
+	systemctl enable jukebox-rules.service
+	# Without the rules nothing starts; the rest of the installation is fine.
+	systemctl restart jukebox-rules.service || true
+	# An older Soloist runs without the guard. D-Bus starts the daemon again.
+	for signal in TERM KILL; do
+		for process in /proc/[0-9]*; do
+			case $(readlink "$process/exe") in
+			/usr/bin/jukeboxd*|/opt/soloist/soloist*) kill -$signal "${process#/proc/}" 2>/dev/null || true ;;
+			esac
+		done
+		[ $signal = KILL ] || sleep 2
+	done
+fi

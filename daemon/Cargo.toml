@@ -1,6 +1,6 @@
 [package]
 name = "jukeboxd"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.88"
 repository = "https://github.com/NoszonyLab/asteroid-jukebox"
@@ -15,6 +15,10 @@ path = "src/main.rs"
 [[bin]]
 name = "jukebox-powerd"
 path = "src/powerd.rs"
+
+[[bin]]
+name = "jukebox-guard"
+path = "src/guard.rs"
 
 [dependencies]
 anyhow = "1"

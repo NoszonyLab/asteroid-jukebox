@@ -22,6 +22,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungsten
 
 use crate::{
     clock,
+    guard_exit::Exit,
     hub::{Hub, Login},
 };
 
@@ -36,6 +37,9 @@ const LAST_RETRY: Duration = Duration::from_secs(60);
 const CACHE_MB: &str = "100";
 /// How long a stored sign-in may take to come back before it counts as none.
 const RESTORE_LIMIT: Duration = Duration::from_secs(10);
+/// Somebody may have taken the rules away meanwhile.
+const GUARD_CHECK: Duration = Duration::from_secs(30);
+const GUARD_LIMIT: Duration = Duration::from_secs(10);
 const OUTPUT_CHECK: Duration = Duration::from_secs(5);
 /// The exit code of a build older than 90 days.
 const EXPIRED: i32 = 10;
@@ -46,6 +50,8 @@ type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 #[derive(Clone, Debug)]
 pub struct Install {
     pub program: PathBuf,
+    /// What starts it, see `guard.rs`.
+    pub guard: PathBuf,
     pub data: PathBuf,
     pub cache: PathBuf,
 }
@@ -325,6 +331,8 @@ fn answers(body: &Value, event: &Value) -> bool {
 enum Ended {
     Expired,
     OutputReplaced,
+    SignIn,
+    Unprotected(String),
     Failed(anyhow::Error),
 }
 
@@ -335,13 +343,32 @@ pub async fn run(hub: Arc<Hub>, mut requests: Requests) {
     loop {
         if !hub.install.program.exists() {
             hub.set_login(Login::Setup, "");
-            idle(&mut requests, LAST_RETRY / 4).await;
+            hub.end_sign_in();
+            idle(&hub, &mut requests, LAST_RETRY / 4).await;
             continue;
         }
         let started = Instant::now();
         let ended = run_once(&hub, &mut requests, resume.take()).await;
         hub.set_resuming(false);
         match ended {
+            Ended::SignIn => {
+                hub.stopped(Login::Pairing, "");
+                match sign_in(&hub, &mut requests).await {
+                    Ok(None | Some(0)) => {}
+                    Ok(Some(code)) => hub.sign_in_failed(format!("Soloist: {code}")),
+                    Err(error) => hub.sign_in_failed(format!("{error:#}")),
+                }
+                hub.end_sign_in();
+                continue;
+            }
+            Ended::Unprotected(reason) => {
+                log::error!("Soloist must not run: {reason}");
+                hub.stopped(Login::Unprotected, reason);
+                // After the state, which lets no new one start.
+                hub.end_sign_in();
+                idle(&hub, &mut requests, LAST_RETRY / 4).await;
+                continue;
+            }
             Ended::OutputReplaced => {
                 log::warn!("PulseAudio was restarted, and Soloist is too");
                 resume = hub.busy().then(clock::now);
@@ -352,9 +379,11 @@ pub async fn run(hub: Arc<Hub>, mut requests: Requests) {
             Ended::Expired => {
                 log::warn!("this build of Soloist has expired");
                 hub.stopped(Login::Expired, "");
+                hub.end_sign_in();
                 let old = modified(&hub.install.program);
                 while modified(&hub.install.program) == old {
-                    idle(&mut requests, LAST_RETRY).await;
+                    idle(&hub, &mut requests, LAST_RETRY).await;
+                    hub.end_sign_in();
                 }
                 continue;
             }
@@ -366,7 +395,7 @@ pub async fn run(hub: Arc<Hub>, mut requests: Requests) {
         if started.elapsed() > LAST_RETRY {
             wait = FIRST_RETRY;
         }
-        idle(&mut requests, wait).await;
+        idle(&hub, &mut requests, wait).await;
         wait = (wait * 2).min(LAST_RETRY);
     }
 }
@@ -375,25 +404,113 @@ fn modified(program: &Path) -> Option<SystemTime> {
     std::fs::metadata(program).ok()?.modified().ok()
 }
 
+/// Announces the watch on the local network: `--pair` ends by itself once
+/// somebody is signed in, and is ended when the user's time for it is over.
+async fn sign_in(hub: &Hub, requests: &mut Requests) -> Result<Option<i32>> {
+    if !hub.may_sign_in() {
+        return Ok(None);
+    }
+    let mut command = Command::new(&hub.install.program);
+    command
+        .args(["--pair", "--device-name", &hub.device, "--data-dir"])
+        .arg(&hub.install.data)
+        .stdin(Stdio::null())
+        .kill_on_drop(true);
+    let parent = std::process::id() as i32;
+    // SAFETY: system calls only, as between fork and exec there must be.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::getppid() != parent {
+                return Err(std::io::ErrorKind::NotFound.into());
+            }
+            Ok(())
+        });
+    }
+    let mut child = command.spawn().context("Soloist did not start")?;
+    let over = hub.sign_in_over();
+    tokio::pin!(over);
+    loop {
+        tokio::select! {
+            exit = child.wait() => {
+                let exit = exit?;
+                if exit.success() {
+                    hub.signed_in();
+                }
+                return Ok(exit.code());
+            }
+            () = &mut over => {
+                stop(&mut child).await;
+                return Ok(None);
+            }
+            Some(request) = requests.0.recv() => refuse(request),
+        }
+    }
+}
+
+fn refuse(request: Request) {
+    let _ = request
+        .reply
+        .send(Err(anyhow!("The player is not running")));
+}
+
 /// Waits, refusing what is asked meanwhile.
-async fn idle(requests: &mut Requests, wait: Duration) {
+async fn idle(hub: &Hub, requests: &mut Requests, wait: Duration) {
     let over = sleep(wait);
     tokio::pin!(over);
     loop {
         tokio::select! {
             () = &mut over => return,
+            () = hub.sign_in_wanted() => return,
             Some(request) = requests.0.recv() => {
-                let _ = request.reply.send(Err(anyhow!("The player is not running")));
+                refuse(request);
             }
         }
     }
 }
 
+/// Ends when the guard no longer holds, with the reason.
+async fn guard_lost(guard: &Path) -> String {
+    let mut ticks = clock::ticks(GUARD_CHECK);
+    while ticks.recv().await.is_some() {
+        let test = Command::new(guard)
+            .arg("--test")
+            .stdin(Stdio::null())
+            .kill_on_drop(true)
+            .status();
+        match timeout(GUARD_LIMIT, test).await {
+            Ok(Ok(status)) if status.success() => {}
+            Ok(Ok(status)) => return reason(status.code()),
+            Ok(Err(error)) => return error.to_string(),
+            Err(_) => return "timeout".into(),
+        }
+    }
+    "timer".into()
+}
+
+fn reason(code: Option<i32>) -> String {
+    match code.and_then(Exit::of) {
+        Some(exit) => exit.name().into(),
+        None => "guard".into(),
+    }
+}
+
 async fn run_once(hub: &Hub, requests: &mut Requests, resume: Option<Duration>) -> Ended {
+    if hub.signing_in() {
+        return Ended::SignIn;
+    }
     hub.set_login(Login::Connecting, "");
+    if !hub.install.guard.exists() {
+        return Ended::Unprotected("guard".into());
+    }
     let mut child = match start(&hub.install, &hub.device).await {
         Ok(child) => child,
-        Err(error) => return Ended::Failed(error),
+        Err(error) => {
+            log::warn!("{error:#}");
+            return Ended::Unprotected("guard".into());
+        }
     };
     let work = async {
         let port = port(&hub.install.data).await?;
@@ -403,6 +520,14 @@ async fn run_once(hub: &Hub, requests: &mut Requests, resume: Option<Duration>) 
     let error = tokio::select! {
         result = work => result.err().unwrap_or_else(|| anyhow!("The player closed its connection")),
         exit = child.wait() => return exited(exit),
+        () = hub.sign_in_wanted() => {
+            stop(&mut child).await;
+            return Ended::SignIn;
+        }
+        reason = guard_lost(&hub.install.guard) => {
+            stop(&mut child).await;
+            return Ended::Unprotected(reason);
+        }
         () = output_replaced(pulse_pid()) => {
             stop(&mut child).await;
             return Ended::OutputReplaced;
@@ -421,6 +546,9 @@ async fn run_once(hub: &Hub, requests: &mut Requests, resume: Option<Duration>) 
 fn exited(exit: std::io::Result<ExitStatus>) -> Ended {
     match exit {
         Ok(status) if status.code() == Some(EXPIRED) => Ended::Expired,
+        Ok(status) if status.code().and_then(Exit::of).is_some() => {
+            Ended::Unprotected(reason(status.code()))
+        }
         Ok(status) => Ended::Failed(anyhow!("The player ended: {status}")),
         Err(error) => Ended::Failed(error.into()),
     }
@@ -438,7 +566,8 @@ async fn start(install: &Install, device: &str) -> Result<Child> {
     }
     // The API key is in the data directory (`soloist setup-api-key`), never
     // among the arguments.
-    Command::new(&install.program)
+    Command::new(&install.guard)
+        .arg(std::process::id().to_string())
         .args(["--device-name", device, "--ws", "127.0.0.1:0"])
         .args(["--cache-size", CACHE_MB])
         .arg("--data-dir")
@@ -720,7 +849,7 @@ pub mod tests {
         assert!(timeout(RESTORE_LIMIT / 2, &mut server).await.is_err());
         assert_eq!(hub.watch().borrow().login, Login::Connecting);
         assert!(timeout(RESTORE_LIMIT, &mut server).await.is_err());
-        assert_eq!(hub.watch().borrow().login, Login::Pairing);
+        assert_eq!(hub.watch().borrow().login, Login::SignedOut);
     }
 
     #[tokio::test(start_paused = true)]
@@ -782,5 +911,41 @@ pub mod tests {
         };
         tokio::select! { _ = server => panic!("server ended"), () = calls => {} }
         assert!(hub.watch().borrow().playing);
+    }
+
+    /// The player's build has expired while a sign-in was asked for.
+    #[tokio::test]
+    async fn an_expired_player_ends_the_sign_in() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("jukebox-expired-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = |name: &str, text: &str| {
+            let file = dir.join(name);
+            std::fs::write(&file, text).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+            file
+        };
+        let install = Install {
+            program: script("soloist", "#!/bin/sh\nexit 10\n"),
+            guard: script(
+                "guard",
+                &format!(
+                    "#!/bin/sh\necho 1 > {}/ws.port\nsleep 0.8\nexit 10\n",
+                    dir.display()
+                ),
+            ),
+            data: dir.clone(),
+            cache: dir.clone(),
+        };
+        let (client, requests) = channel();
+        let hub = crate::hub::tests::hub_of(install, client);
+        let player = tokio::spawn(run(Arc::clone(&hub), requests));
+        sleep(Duration::from_millis(600)).await;
+        hub.start_sign_in();
+        sleep(Duration::from_millis(2500)).await;
+        assert_eq!(hub.watch().borrow().login, Login::Expired);
+        assert!(!hub.signing_in());
+        player.abort();
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

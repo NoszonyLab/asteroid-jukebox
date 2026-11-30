@@ -77,7 +77,12 @@ Item {
                 //% "Playlists and liked songs"
                 subtitle: page.library === "pairing" ? service.player.library_device
                                                      : qsTrId("id-library-hint")
-                onClicked: if (page.library === "none") service.connectLibrary()
+                onClicked: {
+                    if (page.library === "none")
+                        service.connectLibrary()
+                    else
+                        service.cancelLibrary()
+                }
             }
 
             RowDelegate {
@@ -113,6 +118,17 @@ Item {
                 //% "Hold to disconnect"
                 subtitle: qsTrId("id-hold-to-disconnect")
                 onHeld: service.forgetLibrary()
+            }
+
+            RowDelegate {
+                width: page.width
+                height: Dims.l(20)
+                iconName: "ios-log-in"
+                //% "Sign in again"
+                title: qsTrId("id-sign-in-again")
+                //% "Hold: shows the watch in the Wi-Fi"
+                subtitle: qsTrId("id-hold-to-sign-in")
+                onHeld: service.signIn()
             }
 
             Item { width: 1; height: Dims.h(20) }
