@@ -16,7 +16,9 @@ Item {
     property int step: 0
 
     function changeVolume() {
-        var wanted = Math.max(0, Math.min(100, volume + step))
+        // To the next ten, as the other sliders of the watch.
+        var tens = step > 0 ? Math.floor(volume / 10) + 1 : Math.ceil(volume / 10) - 1
+        var wanted = Math.max(0, Math.min(100, tens * 10))
         shown.restart()
         if (wanted === volume)
             return
@@ -147,7 +149,7 @@ Item {
             id: down
             property bool repeating: false
             iconName: "ios-volume-down"
-            onPressed: page.step = -5
+            onPressed: page.step = -1
             onClicked: page.changeVolume()
             onPressAndHold: repeating = true
             onReleased: repeating = false
@@ -178,7 +180,7 @@ Item {
             id: up
             property bool repeating: false
             iconName: "ios-volume-up"
-            onPressed: page.step = 5
+            onPressed: page.step = 1
             onClicked: page.changeVolume()
             onPressAndHold: repeating = true
             onReleased: repeating = false

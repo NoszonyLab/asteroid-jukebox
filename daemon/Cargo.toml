@@ -1,6 +1,6 @@
 [package]
 name = "jukeboxd"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.88"
 repository = "https://github.com/NoszonyLab/asteroid-jukebox"
@@ -40,7 +40,7 @@ sha1 = "0.10"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "signal", "process", "fs", "net"] }
 # The loopback API of Soloist. Already in the tree through librespot.
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "handshake"] }
-zbus = { version = "5", default-features = false, features = ["tokio"] }
+zbus = { version = "5", default-features = false, features = ["tokio", "p2p"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }

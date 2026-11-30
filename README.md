@@ -3,7 +3,8 @@
 A Spotify player for [AsteroidOS](https://asteroidos.org) watches. The watch plays over its own Wi-Fi,
 without a phone, and shows up as a Spotify Connect device.
 
-- playlists and liked songs, queue, cover, volume, shuffle and repeat
+- playlists and liked songs, queue, cover, shuffle and repeat
+- one volume: the watch's media level, which Spotify's slider shows and changes too
 - control from the watch, or from any Spotify app of your account
 - not visible to others in the Wi-Fi, except while you sign in or connect the library
 - keeps playing after the app is closed and with the screen off
@@ -58,6 +59,9 @@ reach it through Spotify. Only signing in runs Soloist without the guard, and co
 Soloist cannot list a library, so that is read through
 [librespot](https://github.com/librespot-org/librespot), an unofficial client. It is used only after
 **Connect library**; playing music does not need it.
+
+Soloist's volume is its stream's in PulseAudio, and that is the media level of the watch. `jukeboxd` tells Soloist
+when the level is changed on the watch. Where PulseAudio keeps no such level, the volume is Soloist's alone.
 
 While music plays, `jukebox-powerd` keeps the watch from suspending and raises the lowest CPU
 frequency, as Soloist stutters with the screen off otherwise.

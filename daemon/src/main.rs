@@ -4,6 +4,7 @@ mod clock;
 mod guard_exit;
 mod hub;
 mod library;
+mod media;
 mod paths;
 mod power;
 mod reads;
@@ -13,7 +14,10 @@ mod soloist;
 use std::{path::PathBuf, time::Duration};
 
 use anyhow::{Context as _, Result};
-use tokio::signal::unix::{SignalKind, signal};
+use tokio::{
+    signal::unix::{SignalKind, signal},
+    sync::mpsc,
+};
 
 use crate::{hub::Hub, paths::Paths, soloist::Install};
 
@@ -37,11 +41,13 @@ async fn main() -> Result<()> {
         cache: paths.cache.join("soloist"),
     };
     let (client, requests) = soloist::channel();
-    let hub = Hub::new(device, paths, install, client);
+    let (levels, level_events) = mpsc::unbounded_channel();
+    let hub = Hub::new(device, paths, install, client, levels);
     let connection = service::serve(&hub).await.context("D-Bus")?;
     let announcer = tokio::spawn(service::announce(hub.clone(), connection));
     let player = tokio::spawn(soloist::run(hub.clone(), requests));
     tokio::spawn(power::run(hub.clone()));
+    let media = tokio::spawn(media::run(hub.clone(), level_events));
 
     let mut terminate = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
@@ -58,7 +64,7 @@ async fn main() -> Result<()> {
                 }
             }
         }
-        if announcer.is_finished() || player.is_finished() {
+        if announcer.is_finished() || player.is_finished() || media.is_finished() {
             anyhow::bail!("a task of the daemon ended");
         }
     }

@@ -136,8 +136,9 @@ impl Jukebox {
         send(&self.0, seek(position_ms)).await
     }
 
-    async fn set_volume(&self, percent: u32) -> fdo::Result<()> {
-        send(&self.0, volume(percent)).await
+    /// The media level of the watch, which is Spotify's too.
+    fn set_volume(&self, percent: u32) {
+        self.0.set_volume(percent.min(100) as u8);
     }
 
     async fn toggle_shuffle(&self) -> fdo::Result<()> {
@@ -170,10 +171,6 @@ async fn send(hub: &Hub, body: Value) -> fdo::Result<()> {
 
 fn seek(position_ms: u32) -> Value {
     json!({"command": "seek", "position_ms": position_ms})
-}
-
-fn volume(percent: u32) -> Value {
-    json!({"command": "set_volume", "volume": percent.min(100)})
 }
 
 struct Root;
@@ -309,9 +306,9 @@ impl Player {
         f64::from(self.shown().volume) / 100.0
     }
     #[zbus(property)]
-    async fn set_volume(&self, value: f64) -> zbus::Result<()> {
-        let percent = (value.clamp(0.0, 1.0) * 100.0).round() as u32;
-        Ok(send(&self.0, volume(percent)).await?)
+    async fn set_volume(&self, value: f64) {
+        self.0
+            .set_volume((value.clamp(0.0, 1.0) * 100.0).round() as u8);
     }
     #[zbus(property(emits_changed_signal = "false"))]
     fn position(&self) -> i64 {

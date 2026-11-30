@@ -27,6 +27,8 @@ use crate::{
 };
 
 const START_LIMIT: Duration = Duration::from_secs(20);
+/// The media level is there at once, or not at all.
+const LEVEL_LIMIT: Duration = Duration::from_secs(1);
 const ANSWER_LIMIT: Duration = Duration::from_secs(5);
 /// After this a command counts as never answered.
 const FORGET_LIMIT: Duration = Duration::from_secs(15);
@@ -505,7 +507,8 @@ async fn run_once(hub: &Hub, requests: &mut Requests, resume: Option<Duration>) 
     if !hub.install.guard.exists() {
         return Ended::Unprotected("guard".into());
     }
-    let mut child = match start(&hub.install, &hub.device).await {
+    let level = hub.media_level(LEVEL_LIMIT).await;
+    let mut child = match start(&hub.install, &hub.device, level).await {
         Ok(child) => child,
         Err(error) => {
             log::warn!("{error:#}");
@@ -558,7 +561,7 @@ async fn stop(child: &mut Child) {
     let _ = child.kill().await;
 }
 
-async fn start(install: &Install, device: &str) -> Result<Child> {
+async fn start(install: &Install, device: &str, level: Option<u8>) -> Result<Child> {
     // Made by `Paths`, for its owner only.
     tokio::fs::create_dir_all(&install.cache).await?;
     for file in ["ws.addr", "ws.port"] {
@@ -566,8 +569,12 @@ async fn start(install: &Install, device: &str) -> Result<Child> {
     }
     // The API key is in the data directory (`soloist setup-api-key`), never
     // among the arguments.
-    Command::new(&install.guard)
-        .arg(std::process::id().to_string())
+    let mut command = Command::new(&install.guard);
+    command.arg(std::process::id().to_string());
+    if let Some(level) = level {
+        command.args(["--initial-volume", &level.to_string()]);
+    }
+    command
         .args(["--device-name", device, "--ws", "127.0.0.1:0"])
         .args(["--cache-size", CACHE_MB])
         .arg("--data-dir")

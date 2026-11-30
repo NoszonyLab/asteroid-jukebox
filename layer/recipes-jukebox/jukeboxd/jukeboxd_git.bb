@@ -20,7 +20,7 @@ SRCREV_jukebox = "${AUTOREV}"
 SRCREV_librespot = "46053103d75932e3fa66250d794d4dd827e67c93"
 SRCREV_hyperproxy = "efca4811371ddae81c06be168de54194938d70b1"
 SRCREV_FORMAT = "jukebox"
-PV = "0.3.0+git"
+PV = "0.4.0+git"
 require jukeboxd-crates.inc
 
 inherit cargo systemd useradd

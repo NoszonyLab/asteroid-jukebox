@@ -11,11 +11,12 @@ use http::Request;
 use librespot_core::http_client::HttpClient;
 use serde::Serialize;
 use serde_json::{Value, json};
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 
 use crate::{
     clock,
     library::{Library, PAIR_LIMIT, Row},
+    media::{self, Event},
     paths::{self, Paths},
     reads,
     soloist::{Client, Install, Item, Playback, Repeat, Status, repeat_commands},
@@ -111,6 +112,9 @@ pub struct Hub {
     /// A song is being brought back after the player was started again.
     resuming: Mutex<bool>,
     playback: Mutex<Playback>,
+    /// The media level of the watch, if it is known.
+    media: watch::Sender<Option<u8>>,
+    levels: mpsc::UnboundedSender<Event>,
     art: Mutex<(String, String)>,
     /// On the clock that counts sleep.
     touched: Mutex<Duration>,
@@ -123,7 +127,13 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Hub {
-    pub fn new(device: String, paths: Paths, install: Install, client: Client) -> Arc<Self> {
+    pub fn new(
+        device: String,
+        paths: Paths,
+        install: Install,
+        client: Client,
+        levels: mpsc::UnboundedSender<Event>,
+    ) -> Arc<Self> {
         Arc::new_cyclic(|this| Self {
             library: Library::new(paths.clone(), &device),
             device,
@@ -136,6 +146,8 @@ impl Hub {
             sign_in_error: Mutex::default(),
             resuming: Mutex::default(),
             playback: Mutex::default(),
+            media: watch::Sender::default(),
+            levels,
             art: Mutex::default(),
             touched: Mutex::new(clock::now()),
             shown: watch::Sender::default(),
@@ -188,6 +200,7 @@ impl Hub {
     /// The player is gone, and with it what it played.
     pub fn stopped(&self, login: Login, error: impl Into<String>) {
         *lock(&self.playback) = Playback::default();
+        self.level(Event::Active(false));
         self.set_login(login, error);
     }
 
@@ -199,6 +212,7 @@ impl Hub {
                 Login::Online
             } else {
                 *lock(&self.playback) = Playback::default();
+                self.level(Event::Active(false));
                 // A stored sign-in that does not come back, as without a
                 // network, is not a missing one; one that ends is.
                 if was != Login::Online && self.paths.signed_in() {
@@ -210,9 +224,10 @@ impl Hub {
             };
             if let Some(active) = event["is_active"].as_bool() {
                 lock(&self.playback).active = active;
+                self.level(Event::Active(active));
             }
             self.set_login(login, "");
-        } else if lock(&self.playback).apply(event) {
+        } else if self.apply(event) {
             self.publish();
             self.fetch_art();
         }
@@ -308,6 +323,82 @@ impl Hub {
         self.paths.set_signed_in(true);
     }
 
+    /// Takes over an event about playback, and passes on what it says about the
+    /// volume.
+    fn apply(&self, event: &Value) -> bool {
+        let (known, before, after) = {
+            let mut playback = lock(&self.playback);
+            let before = playback.clone();
+            (playback.apply(event), before, playback.clone())
+        };
+        // First whether it is this watch's at all.
+        self.level(Event::Active(after.active));
+        let plays = |playback: &Playback| playback.busy();
+        if event["type"] == "track_changed" || (plays(&after) && !plays(&before)) {
+            self.level(Event::Began);
+        }
+        if event["volume"].is_u64()
+            && matches!(
+                event["type"].as_str(),
+                Some("playback_state" | "volume_changed")
+            )
+        {
+            self.level(Event::Soloist(after.volume));
+        }
+        known
+    }
+
+    fn level(&self, event: Event) {
+        // Fails only when the daemon leaves.
+        let _ = self.levels.send(event);
+    }
+
+    /// Whether that is news.
+    pub fn set_media(&self, level: Option<u8>) -> bool {
+        let news = self.media.send_if_modified(|last| {
+            let news = *last != level;
+            *last = level;
+            news
+        });
+        if news {
+            self.publish();
+        }
+        news
+    }
+
+    /// The media level, or nothing after a moment without it.
+    pub async fn media_level(&self, wait: Duration) -> Option<u8> {
+        let mut media = self.media.subscribe();
+        match tokio::time::timeout(wait, media.wait_for(Option::is_some)).await {
+            Ok(Ok(level)) => *level,
+            _ => None,
+        }
+    }
+
+    /// Changes the volume of the watch's music.
+    pub fn set_volume(&self, level: u8) {
+        self.touch();
+        let level = level.min(100);
+        // Shown at once, as whoever asks next expects.
+        if self.media.borrow().is_some() {
+            self.set_media(Some(level));
+        }
+        self.level(Event::Wanted(level));
+    }
+
+    /// Changes Soloist's, without waiting for its answer.
+    pub fn tell_volume(&self, level: u8) {
+        let client = self.client.clone();
+        let levels = self.levels.clone();
+        tokio::spawn(async move {
+            let told = client.ask(media::command(level)).await;
+            if let Err(error) = &told {
+                log::info!("volume: {error:#}");
+            }
+            let _ = levels.send(Event::Told(level, told.is_ok()));
+        });
+    }
+
     fn publish(&self) {
         // Composed inside, or an older state could replace a newer one.
         self.shown.send_if_modified(|last| {
@@ -353,7 +444,7 @@ impl Hub {
             artists: item.artists,
             album: item.album,
             duration_ms: item.duration_ms,
-            volume: playback.volume,
+            volume: self.media.borrow().unwrap_or(playback.volume),
             shuffle: playback.shuffle,
             repeat: playback.repeat.name(),
             error,
@@ -611,7 +702,58 @@ pub mod tests {
             data: dir.clone(),
             cache: dir,
         };
-        Hub::new("Watch".into(), paths, install, soloist::channel().0)
+        hub_at(paths, install, soloist::channel().0)
+    }
+
+    fn hub_at(paths: Paths, install: Install, client: Client) -> Arc<Hub> {
+        let levels = mpsc::unbounded_channel().0;
+        Hub::new("Watch".into(), paths, install, client, levels)
+    }
+
+    #[test]
+    fn the_volume_is_told_after_whose_it_is() {
+        let hub = hub();
+        let (levels, mut events) = mpsc::unbounded_channel();
+        let hub = Hub::new(
+            "Watch".into(),
+            hub.paths.clone(),
+            hub.install.clone(),
+            soloist::channel().0,
+            levels,
+        );
+        hub.soloist_event(&soloist::tests::state("playing", 0));
+        hub.soloist_event(&json!({"type": "playback_changed", "status": "playing"}));
+        hub.soloist_event(&json!({"type": "volume_changed", "volume": 7}));
+        hub.soloist_event(&json!({"type": "device_changed", "is_active": false}));
+        hub.stopped(Login::Offline, "");
+        let mut seen: Vec<_> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+        // Being told it is still active is no news.
+        seen.dedup();
+        assert_eq!(
+            seen,
+            [
+                Event::Active(true),
+                Event::Began,
+                Event::Soloist(52),
+                Event::Active(true),
+                Event::Soloist(7),
+                Event::Active(false),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_media_level_is_the_volume_once_it_is_known() {
+        let hub = hub();
+        hub.soloist_event(&soloist::tests::state("playing", 0));
+        assert_eq!(hub.watch().borrow().volume, 52);
+        hub.set_volume(60);
+        assert_eq!(hub.watch().borrow().volume, 52);
+        assert!(hub.set_media(Some(30)) && !hub.set_media(Some(30)));
+        hub.set_volume(60);
+        assert_eq!(hub.watch().borrow().volume, 60);
+        hub.set_media(None);
+        assert_eq!(hub.watch().borrow().volume, 52);
     }
 
     pub fn hub_of(install: Install, client: Client) -> Arc<Hub> {
@@ -620,7 +762,7 @@ pub mod tests {
             cache: install.data.clone(),
             soloist: install.data.clone(),
         };
-        Hub::new("Watch".into(), paths, install, client)
+        hub_at(paths, install, client)
     }
 
     #[test]
