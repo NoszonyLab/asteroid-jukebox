@@ -1,0 +1,46 @@
+name: Test
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  daemon:
+    runs-on: ubuntu-24.04
+    container: rust:1.94-slim-trixie
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Lint
+        run: |
+          rustup component add clippy
+          cargo clippy --locked --all-targets --manifest-path daemon/Cargo.toml -- -D warnings
+
+      - name: Test
+        run: cargo test --locked --manifest-path daemon/Cargo.toml
+
+  app:
+    runs-on: ubuntu-24.04
+    container: debian:trixie-slim
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Qt tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends qt6-declarative-dev-tools qt6-l10n-tools
+
+      - name: Check the QML and the translations
+        run: |
+          export LC_ALL=C.UTF-8
+          /usr/lib/qt6/bin/qmlformat app/src/*.qml > /dev/null
+          /usr/lib/qt6/bin/lrelease app/i18n/*.ts > lrelease.log
+          cat lrelease.log
+          ! grep -E "[1-9][0-9]* (unfinished|untranslated)" lrelease.log
